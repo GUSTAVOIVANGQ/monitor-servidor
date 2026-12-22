@@ -4,7 +4,9 @@ Bot para administradores de servidores Linux que necesitan detectar la caída de
 
 ![Demostración de los avisos de fallo y recuperación](docs/demo.png)
 
-**Demo** · [Ejemplos de avisos](docs/demo.png) (datos ilustrativos).
+![Panel interactivo de ejemplo](docs/panel.png)
+
+**Demo** · [Panel interactivo](docs/panel.png) y [avisos de ejemplo](docs/demo.png), con datos ilustrativos.
 
 ## Características principales
 
@@ -12,7 +14,9 @@ Bot para administradores de servidores Linux que necesitan detectar la caída de
 - Detecta timers de systemd inactivos, ejecuciones omitidas, fallidas, que no arrancaron y que superan la duración prevista.
 - Descubre los timers de salud de Podman, cuyos nombres cambian al recrear los contenedores.
 - Envía avisos iniciales, actualizaciones de incidentes y notificaciones de recuperación. Los fallos persistentes se notifican sin repetir mensajes en cada revisión.
-- Ofrece una consulta del servidor mediante `/estado` y ayuda mediante `/ayuda`.
+- Ofrece un panel interactivo en Telegram mediante `/estado`, con resumen de salud, puertos, servicios, timers, alertas, historial y actualización en vivo.
+- Muestra tiempos de respuesta y estados HTTP, el último y próximo disparo de los timers cuando están disponibles y la hora de la última revisión.
+- Los botones editan el mensaje del panel y permiten navegar por páginas. Las consultas están limitadas al chat privado vinculado y el panel funciona en modo de solo lectura.
 - Conserva el estado de las incidencias durante los reinicios y arranca automáticamente mediante systemd.
 
 ## Stack tecnológico
@@ -65,7 +69,7 @@ Después de vincular el bot, detén la ejecución interactiva con `Ctrl+C` e ins
 
 ```bash
 install -d -m 700 "$HOME/.local/share/monitor-servidor"
-install -m 600 monitor.py config.json token chat_id "$HOME/.local/share/monitor-servidor/"
+install -m 600 monitor.py panel.py config.json token chat_id "$HOME/.local/share/monitor-servidor/"
 if [ -f state.json ]; then
   install -m 600 state.json "$HOME/.local/share/monitor-servidor/"
 fi
@@ -88,8 +92,15 @@ En una instalación existente, conserva su directorio de ejecución y adapta la 
 
 | Comando de Telegram | Función |
 | --- | --- |
-| `/estado` | Resultado de la revisión más reciente |
-| `/ayuda` | Información sobre los comandos disponibles |
+| `/estado` o `/panel` | Resumen de disponibilidad y acceso a todo el panel |
+| `/puertos` | Puertos HTTP y TCP, estado y tiempo de respuesta |
+| `/servicios` | Estado de los servicios de systemd |
+| `/timers` | Tareas programadas y últimas ejecuciones |
+| `/alertas` | Incidencias activas |
+| `/historial` | Hasta 100 avisos enviados recientemente |
+| `/ayuda` | Información sobre comandos y estados del panel |
+
+El botón **Actualizar ahora** realiza una comprobación nueva. La navegación entre categorías utiliza la revisión más reciente; dos toques consecutivos en menos de dos segundos reutilizan la misma comprobación. Las consultas manuales no aceleran el umbral de alertas automáticas.
 
 Para editar el inventario instalado y aplicar los cambios:
 
@@ -107,6 +118,7 @@ systemctl --user restart monitor-servidor.service
 - Los timers se comprueban tanto por su programación como por el resultado real del servicio. Una tarea `oneshot` puede estar inactiva entre ejecuciones. Tras un fallo, el aviso de recuperación requiere que el servicio termine correctamente.
 - Si una tarea termina con código 2 y sus registros contienen un resumen `CORRIDA | FIN | ... errores=N advertencias=M`, el monitor incorpora los recuentos para distinguir una ejecución parcial de un fallo con errores.
 - El bot utiliza conexiones HTTPS salientes y consulta los mensajes mediante la API de Telegram. Funciona con un servidor accesible únicamente desde una red interna, siempre que tenga salida a Internet.
+- El panel usa botones nativos de Telegram y muestra la instantánea obtenida directamente por el monitor, con hora del servidor. Recibirá alertas automáticas sin mantener el panel abierto. No utiliza un servidor web público ni requiere VPN para la consulta.
 - El archivo `config.json` contiene el inventario de cada instalación. `token`, `chat_id`, `pairing` y `state.json` contienen datos de operación privados. Estos archivos se excluyen mediante `.gitignore`, junto con cualquier nota privada `OPERACION_LOCAL.md`. El repositorio incluye una configuración ilustrativa en `config.example.json`.
 - Los cambios en la infraestructura requieren actualizar el inventario por instalación. Los servicios de salud de Podman se descubren automáticamente en los ámbitos activados.
 - Una interrupción total del servidor o de su conectividad con Telegram impide enviar alertas inmediatamente. La detección de ese escenario requiere un supervisor externo con un control de disponibilidad periódico.
@@ -116,10 +128,14 @@ systemctl --user restart monitor-servidor.service
 ```text
 monitor-servidor/
 ├── docs/
-│   └── demo.png
+│   ├── demo.png
+│   └── panel.png
 ├── config.example.json
 ├── monitor.py
+├── panel.py
 ├── monitor-servidor.service
+├── tests/
+│   └── test_panel.py
 ├── .gitignore
 ├── LICENSE
 └── README.md
@@ -130,5 +146,11 @@ monitor-servidor/
 Para reportar un fallo, abre una incidencia en el repositorio del proyecto e incluye la versión de Python y systemd, la comprobación afectada y los registros relevantes. Omite tokens, identificadores de chats y la configuración privada.
 
 Puedes proponer mejoras mediante un pull request y aportar una descripción del cambio y las comprobaciones realizadas.
+
+Ejecuta las pruebas del panel y de las notificaciones antes de contribuir:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 Distribuido bajo la [licencia MIT](LICENSE).

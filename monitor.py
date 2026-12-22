@@ -16,6 +16,8 @@ import time
 import urllib.error
 import urllib.request
 
+import panel
+
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = ROOT / "config.json"
@@ -72,8 +74,10 @@ def local_date(value):
     return dt.datetime.fromtimestamp(value).strftime("%d/%m %H:%M:%S") if value else "sin registro"
 
 
-def check_port(port, protocol, config):
+def check_port(port, protocol, config, details=None):
     label = f"Puerto {port} ({protocol.upper()})"
+    started_at = time.monotonic()
+    status = None
     try:
         if protocol == "tcp":
             with socket.create_connection(("127.0.0.1", port), timeout=4):
@@ -95,12 +99,20 @@ def check_port(port, protocol, config):
         return label, None
     except (OSError, ValueError, urllib.error.URLError):
         return label, "sin respuesta válida"
+    finally:
+        if details is not None:
+            details[label] = {"http_status": status, "latency_ms": round((time.monotonic() - started_at) * 1000)}
 
 
-def check_service(scope, unit):
+def check_service(scope, unit, details=None):
     label = f"Servicio {unit} ({scope})"
     try:
         props = systemd_show(scope, unit, ["LoadState", "ActiveState", "SubState"])
+        if details is not None:
+            state = f"{props.get('ActiveState', '?')} / {props.get('SubState', '?')}"
+            if props.get("ActiveState") == "active" and props.get("SubState") == "running":
+                state = "Activo · en ejecución"
+            details[label] = {"state": state}
         if props.get("LoadState") != "loaded" or props.get("ActiveState") != "active" or props.get("SubState") != "running":
             return label, f"estado {props.get('ActiveState', 'desconocido')} / {props.get('SubState', 'desconocido')}"
         return label, None
@@ -132,16 +144,32 @@ def run_summary(scope, unit, started):
         return None
 
 
-def check_timer(spec, successes, now, awaiting_recovery=False):
+def timer_schedule(spec):
+    if "hours" in spec:
+        return ", ".join(f"{hour:02d}:00" for hour in spec["hours"])
+    if spec.get("once_after_activation"):
+        return "Una vez al activarse"
+    return f"Intervalo máximo de {spec['max_gap_minutes']} min"
+
+
+def check_timer(spec, successes, now, awaiting_recovery=False, details=None):
     unit, scope = spec["unit"], spec["scope"]
     label = f"Timer {unit} ({scope})"
     try:
-        timer = systemd_show(scope, unit, ["LoadState", "ActiveState", "UnitFileState", "Unit", "LastTriggerUSec", "ActiveEnterTimestamp"])
+        timer = systemd_show(scope, unit, ["LoadState", "ActiveState", "UnitFileState", "Unit", "LastTriggerUSec", "ActiveEnterTimestamp", "NextElapseUSecRealtime"])
+        info = {"schedule": timer_schedule(spec)}
+        if details is not None:
+            details[label] = info
         if timer.get("LoadState") != "loaded" or timer.get("ActiveState") != "active":
             return label, f"timer {timer.get('ActiveState', 'desconocido')} / {timer.get('UnitFileState', 'desconocido')}"
         if timer.get("UnitFileState") in ("disabled", "masked", "masked-runtime"):
             return label, f"inicio automático {timer['UnitFileState']}"
         last = timestamp(timer.get("LastTriggerUSec"))
+        info["last"] = last
+        try:
+            info["next"] = timestamp(timer.get("NextElapseUSecRealtime"))
+        except ValueError:
+            info["next"] = 0
         activated = timestamp(timer.get("ActiveEnterTimestamp"))
         if spec.get("once_after_activation"):
             if now - activated < spec["grace_minutes"] * 60 and not last:
@@ -156,6 +184,14 @@ def check_timer(spec, successes, now, awaiting_recovery=False):
         ended = timestamp(service.get("ExecMainExitTimestamp"))
         result = service.get("Result", "desconocido")
         active = service.get("ActiveState")
+        if active in ("activating", "deactivating"):
+            info["service_state"] = "Ejecución en curso"
+        elif active == "failed" or result not in ("success", ""):
+            info["service_state"] = "Ejecución fallida o parcial"
+        elif started and ended >= started and service.get("ExecMainStatus") == "0" and result == "success":
+            info["service_state"] = "Última ejecución correcta"
+        else:
+            info["service_state"] = f"{active or '?'} / {service.get('SubState', '?')}"
         if result == "success" and started and ended >= started and active not in ("activating", "deactivating"):
             successes[label] = max(successes.get(label, 0), started)
         if not last or last < deadline:
@@ -189,7 +225,7 @@ def check_timer(spec, successes, now, awaiting_recovery=False):
         return label, "no fue posible verificar el timer y su ejecución"
 
 
-def check_podman_healthchecks(scope, now, awaiting_recovery=False):
+def check_podman_healthchecks(scope, now, awaiting_recovery=False, details=None):
     label = f"Timers de salud de Podman ({scope})"
     command = ["systemctl"]
     if scope == "user":
@@ -198,6 +234,8 @@ def check_podman_healthchecks(scope, now, awaiting_recovery=False):
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=8, check=True)
         units = [line.split()[0] for line in result.stdout.splitlines() if "podman healthcheck run " in line]
+        if details is not None:
+            details[label] = {"count": len(units)}
         if not units:
             return label, "no hay timers de salud de los contenedores esperados"
         failures = []
@@ -211,24 +249,37 @@ def check_podman_healthchecks(scope, now, awaiting_recovery=False):
         return label, "no fue posible descubrir los timers de salud"
 
 
-def scan(config, successes, notified=None):
+def scan(config, successes, notified=None, details=None):
     notified = notified or {}
     checks = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
         for protocol in ("http", "tcp"):
             for port in config[f"{protocol}_ports"]:
-                checks.append(pool.submit(check_port, port, protocol, config))
+                checks.append(pool.submit(check_port, port, protocol, config, details))
         for scope, units in config["services"].items():
             for unit in units:
-                checks.append(pool.submit(check_service, scope, unit))
+                checks.append(pool.submit(check_service, scope, unit, details))
         now = time.time()
         for spec in config["timers"]:
             label = f"Timer {spec['unit']} ({spec['scope']})"
-            checks.append(pool.submit(check_timer, spec, successes, now, label in notified))
+            checks.append(pool.submit(check_timer, spec, successes, now, label in notified, details))
         for scope in config.get("podman_healthcheck_scopes", []):
             label = f"Timers de salud de Podman ({scope})"
-            checks.append(pool.submit(check_podman_healthchecks, scope, now, label in notified))
+            checks.append(pool.submit(check_podman_healthchecks, scope, now, label in notified, details))
         return dict(check.result() for check in checks)
+
+
+def collect_snapshot(config, successes, notified):
+    details = {}
+    results = scan(config, successes, notified, details)
+    return panel.Snapshot(results, details, time.time(), socket.gethostname())
+
+
+class TelegramError(RuntimeError):
+    def __init__(self, code, description=""):
+        super().__init__(f"Telegram rechazó la solicitud (HTTP {code})")
+        self.code = code
+        self.description = str(description or "").lower()
 
 
 class Telegram:
@@ -245,26 +296,75 @@ class Telegram:
             with urllib.request.urlopen(request, timeout=18) as response:
                 data = json.load(response)
             if not data.get("ok"):
-                raise RuntimeError("Telegram rechazó la solicitud")
+                raise TelegramError(data.get("error_code", "?"), data.get("description", ""))
             return data["result"]
+        except urllib.error.HTTPError as error:
+            try:
+                response = json.load(error)
+                description = response.get("description", "") if isinstance(response, dict) else ""
+            except (ValueError, OSError):
+                description = ""
+            raise TelegramError(error.code, description) from None
         except (OSError, ValueError, urllib.error.URLError) as error:
             # No registrar la URL: contiene el token del bot.
             raise RuntimeError(f"Telegram no disponible ({type(error).__name__})") from None
 
-    def send(self, chat, message):
+    def send(self, chat, message, reply_markup=None):
+        chunks = []
         chunk = ""
         for line in message.splitlines():
-            if len(chunk) + len(line) > 3500:
-                self.request("sendMessage", {"chat_id": chat, "text": chunk})
+            if chunk and len(chunk) + len(line) + 1 > 3500:
+                chunks.append(chunk)
                 chunk = ""
+            while len(line) > 3500:
+                chunks.append(line[:3500])
+                line = line[3500:]
             chunk += ("\n" if chunk else "") + line
         if chunk:
-            self.request("sendMessage", {"chat_id": chat, "text": chunk})
+            chunks.append(chunk)
+        for index, text in enumerate(chunks):
+            payload = {"chat_id": chat, "text": text}
+            if reply_markup and index == len(chunks) - 1:
+                payload["reply_markup"] = reply_markup
+            self.request("sendMessage", payload)
+
+    def show_panel(self, chat, text, keyboard, message_id=None):
+        payload = {"chat_id": chat, "text": text, "parse_mode": "HTML", "reply_markup": keyboard}
+        if message_id is not None:
+            try:
+                return self.request("editMessageText", {**payload, "message_id": message_id})
+            except TelegramError as error:
+                if error.code == 400 and "message is not modified" in error.description:
+                    return None
+                if error.code != 400 or not any(fragment in error.description for fragment in ("message to edit not found", "message can't be edited", "message can not be edited")):
+                    raise
+        return self.request("sendMessage", payload)
+
+    def acknowledge(self, query_id, text=None):
+        payload = {"callback_query_id": query_id}
+        if text:
+            payload["text"] = text
+        try:
+            self.request("answerCallbackQuery", payload)
+        except TelegramError as error:
+            if error.code != 400:
+                raise
+
+    def register_commands(self):
+        self.request("setMyCommands", {"commands": [
+            {"command": "estado", "description": "Ver panel interactivo en vivo"},
+            {"command": "puertos", "description": "Ver comprobaciones HTTP y TCP"},
+            {"command": "servicios", "description": "Ver estado de los servicios"},
+            {"command": "timers", "description": "Ver tareas programadas"},
+            {"command": "alertas", "description": "Ver incidencias activas"},
+            {"command": "historial", "description": "Ver avisos y recuperaciones"},
+            {"command": "ayuda", "description": "Cómo usar el monitor"},
+        ]})
 
 
-def summary(results):
+def summary(results, checked_at=None):
     failures = {name: reason for name, reason in results.items() if reason}
-    lines = [f"📊 {TITLE}", f"{local_date(time.time())} | {len(results) - len(failures)}/{len(results)} comprobaciones correctas."]
+    lines = [f"📊 {TITLE}", f"{local_date(checked_at or time.time())} | {len(results) - len(failures)}/{len(results)} comprobaciones correctas."]
     lines.extend(f"⚠️ {name}: {reason}" for name, reason in failures.items())
     return "\n".join(lines)
 
@@ -287,36 +387,128 @@ def deliver_changes(telegram, chat, results, state, streaks):
     lines.extend(f"🔴 {name}: {reason}" for name, reason in new.items())
     lines.extend(f"🟠 Actualización: {name}: {reason}" for name, reason in updated.items())
     lines.extend(f"🟢 Recuperado: {name}" for name in recovered)
-    telegram.send(chat, "\n".join(lines))
+    telegram.send(chat, "\n".join(lines), reply_markup=panel.alert_keyboard())
     notified.update(new)
     notified.update(updated)
     for name in recovered:
         notified.pop(name)
+    history = state.setdefault("history", [])
+    at = time.time()
+    history.extend({"kind": "failure", "name": name, "reason": reason, "at": at} for name, reason in new.items())
+    history.extend({"kind": "update", "name": name, "reason": reason, "at": at} for name, reason in updated.items())
+    history.extend({"kind": "recovery", "name": name, "at": at} for name in recovered)
+    del history[:-100]
     atomic_write(STATE, json.dumps(state))
 
 
-def handle_updates(telegram, results, state):
-    chat = CHAT.read_text().strip() if CHAT.exists() else None
-    updates = telegram.request("getUpdates", {"offset": state["offset"], "timeout": 5, "allowed_updates": ["message"]})
+class MonitorRuntime:
+    def __init__(self, config, state, telegram):
+        self.config = config
+        self.state = state
+        self.telegram = telegram
+        self.snapshot = panel.Snapshot()
+        self.streaks = {}
+        self.next_scan = 0
+        self.last_scan = 0
+        self.state.setdefault("history", [])
+
+    def collect(self):
+        self.snapshot = collect_snapshot(self.config, self.state["success"], self.state["notified"])
+        self.last_scan = time.monotonic()
+        atomic_write(STATE, json.dumps(self.state))
+        return self.snapshot
+
+    def notify(self, chat):
+        deliver_changes(self.telegram, chat, self.snapshot.results, self.state, self.streaks)
+
+    def scheduled_scan(self):
+        snapshot = self.collect()
+        self.next_scan = self.last_scan + self.config["interval_seconds"]
+        LOG.info("%s/%s comprobaciones correctas", sum(not reason for reason in snapshot.results.values()), len(snapshot.results))
+        for name, reason in snapshot.results.items():
+            if reason:
+                LOG.warning("%s: %s", name, reason)
+        if CHAT.exists():
+            self.notify(CHAT.read_text().strip())
+
+    def refresh(self, force=False):
+        age = time.monotonic() - self.last_scan
+        # Los toques consecutivos reutilizan una comprobación recién terminada.
+        if not self.snapshot.checked_at or age >= self.config["interval_seconds"] or (force and age >= 2):
+            return self.collect()
+        return self.snapshot
+
+    def show(self, chat, view="home", page=0, message_id=None, force=False):
+        snapshot = self.refresh(force)
+        text, keyboard = panel.render(snapshot, self.state["history"], view, page)
+        return self.telegram.show_panel(chat, text, keyboard, message_id)
+
+
+COMMAND_VIEWS = {
+    "/estado": "home", "/status": "home", "/panel": "home", "/start": "home",
+    "/puertos": "ports", "/servicios": "services", "/timers": "timers",
+    "/alertas": "alerts", "/historial": "history", "/ayuda": "help", "/help": "help",
+}
+
+
+def private_chat(message, sender):
+    chat = message.get("chat", {})
+    chat_id = str(chat.get("id", ""))
+    if chat.get("type") == "private" and chat_id and str(sender.get("id", "")) == chat_id:
+        return chat_id
+    return None
+
+
+def handle_callback(runtime, query, linked_chat):
+    telegram = runtime.telegram
+    message = query.get("message") or {}
+    sender_chat = private_chat(message, query.get("from", {}))
+    if not linked_chat or sender_chat != linked_chat:
+        telegram.acknowledge(query["id"], "Acceso restringido a este panel.")
+        return
+    selection = panel.parse_callback(query.get("data"))
+    if selection is None:
+        telegram.acknowledge(query["id"], "Opción no disponible. Usa /estado.")
+        return
+    action, view, page = selection
+    refresh = action == "refresh"
+    telegram.acknowledge(query["id"], "Consultando el servidor…" if refresh else None)
+    runtime.show(linked_chat, view, page, message.get("message_id"), force=refresh)
+
+
+def handle_message(runtime, message, linked_chat):
+    chat = private_chat(message, message.get("from", {}))
+    if not chat:
+        return
+    command = message.get("text", "").strip()
+    if not linked_chat and PAIRING.exists():
+        secret = PAIRING.read_text().strip()
+        if hmac.compare_digest(command, f"/vincular {secret}"):
+            atomic_write(CHAT, chat)
+            PAIRING.unlink()
+            runtime.telegram.send(chat, "✅ Bot vinculado. Recibirás alertas de fallos y recuperaciones.")
+            runtime.show(chat, force=True)
+            runtime.notify(chat)
+        return
+    if chat != linked_chat or not command:
+        return
+    command_name = command.split(maxsplit=1)[0].split("@", 1)[0].lower()
+    view = COMMAND_VIEWS.get(command_name)
+    if view:
+        runtime.show(chat, view, force=view != "help")
+
+
+def handle_updates(runtime):
+    telegram, state = runtime.telegram, runtime.state
+    updates = telegram.request("getUpdates", {"offset": state["offset"], "timeout": 5, "allowed_updates": ["message", "callback_query"]})
     for update in updates:
-        message = update.get("message", {})
-        user_chat = str(message.get("chat", {}).get("id", ""))
-        command = message.get("text", "").strip()
-        if not chat and PAIRING.exists() and message.get("chat", {}).get("type") == "private":
-            secret = PAIRING.read_text().strip()
-            if hmac.compare_digest(command, f"/vincular {secret}"):
-                atomic_write(CHAT, user_chat)
-                PAIRING.unlink()
-                chat = user_chat
-                telegram.send(chat, "✅ Bot vinculado. Recibirás alertas de fallos y recuperaciones. Usa /estado para consultar el servidor.\n\n" + summary(results))
-        elif chat and user_chat == chat and message.get("chat", {}).get("type") == "private":
-            if command in ("/estado", "/status"):
-                telegram.send(chat, summary(results))
-            elif command in ("/start", "/ayuda"):
-                telegram.send(chat, "Monitor automático. /estado muestra las comprobaciones y fallos actuales.")
+        linked_chat = CHAT.read_text().strip() if CHAT.exists() else None
+        if "callback_query" in update:
+            handle_callback(runtime, update["callback_query"], linked_chat)
+        elif "message" in update:
+            handle_message(runtime, update["message"], linked_chat)
         state["offset"] = update["update_id"] + 1
         atomic_write(STATE, json.dumps(state))
-    return chat
 
 
 def main():
@@ -327,30 +519,23 @@ def main():
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
     state = load_state()
     if args.check:
-        print(summary(scan(config, state["success"], state["notified"])))
+        snapshot = collect_snapshot(config, state["success"], state["notified"])
+        print(summary(snapshot.results, snapshot.checked_at))
         return
     telegram = Telegram(TOKEN.read_text())
-    streaks = {}
-    results = {}
-    next_scan = 0
+    runtime = MonitorRuntime(config, state, telegram)
+    try:
+        telegram.register_commands()
+    except RuntimeError as error:
+        LOG.warning("No se pudo actualizar el menú de comandos: %s", error)
     while True:
-        if time.monotonic() >= next_scan:
-            results = scan(config, state["success"], state["notified"])
-            LOG.info("%s/%s comprobaciones correctas", sum(not reason for reason in results.values()), len(results))
-            for name, reason in results.items():
-                if reason:
-                    LOG.warning("%s: %s", name, reason)
-            atomic_write(STATE, json.dumps(state))
-            next_scan = time.monotonic() + config["interval_seconds"]
+        if time.monotonic() >= runtime.next_scan:
             try:
-                if CHAT.exists():
-                    deliver_changes(telegram, CHAT.read_text().strip(), results, state, streaks)
+                runtime.scheduled_scan()
             except RuntimeError as error:
                 LOG.warning("%s", error)
         try:
-            chat = handle_updates(telegram, results, state)
-            if chat and not streaks:
-                deliver_changes(telegram, chat, results, state, streaks)
+            handle_updates(runtime)
         except RuntimeError as error:
             LOG.warning("%s", error)
             time.sleep(10)
