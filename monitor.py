@@ -28,7 +28,9 @@ PAIRING = ROOT / "pairing"
 CHAT = ROOT / "chat_id"
 HEARTBEAT_URL = ROOT / "heartbeat_url"
 LOG = logging.getLogger("monitor")
-TITLE = "Monitor del servidor"
+TITLE = "HealthCheck"
+DAILY_ALERT_TIME = dt.time(7, 0)
+DAILY_ALERT_WINDOW = dt.timedelta(minutes=10)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -136,22 +138,6 @@ def check_port(port, protocol, config, details=None):
     finally:
         if details is not None:
             details[label] = {"http_status": status, "latency_ms": round((time.monotonic() - started_at) * 1000)}
-
-
-def check_service(scope, unit, details=None):
-    label = f"Servicio {unit} ({scope})"
-    try:
-        props = systemd_show(scope, unit, ["LoadState", "ActiveState", "SubState"])
-        if details is not None:
-            state = f"{props.get('ActiveState', '?')} / {props.get('SubState', '?')}"
-            if props.get("ActiveState") == "active" and props.get("SubState") == "running":
-                state = "Activo · en ejecución"
-            details[label] = {"state": state}
-        if props.get("LoadState") != "loaded" or props.get("ActiveState") != "active" or props.get("SubState") != "running":
-            return label, f"estado {props.get('ActiveState', 'desconocido')} / {props.get('SubState', 'desconocido')}"
-        return label, None
-    except (RuntimeError, subprocess.TimeoutExpired):
-        return label, "no fue posible consultar el estado"
 
 
 def expected_trigger(spec, now):
@@ -297,9 +283,6 @@ def scan(config, successes, notified=None, details=None):
         for protocol in ("http", "tcp"):
             for port in config[f"{protocol}_ports"]:
                 checks.append(pool.submit(check_port, port, protocol, config, details))
-        for scope, units in config["services"].items():
-            for unit in units:
-                checks.append(pool.submit(check_service, scope, unit, details))
         now = time.time()
         for spec in config["timers"]:
             label = f"Timer {spec['unit']} ({spec['scope']})"
@@ -399,8 +382,8 @@ class Telegram:
     def register_commands(self):
         self.username = self.request("getMe", {}).get("username")
         commands = [
-            {"command": "estado", "description": "Estado del servidor"},
-            {"command": "alertas", "description": "Fallos activos"},
+            {"command": "estado", "description": "Estado de puertos y timers"},
+            {"command": "alertas", "description": "Consultar fallos actuales"},
             {"command": "ayuda", "description": "Cómo usar el monitor"},
         ]
         self.request("setMyCommands", {"commands": commands})
@@ -415,57 +398,18 @@ def summary(results, checked_at=None):
     return "\n".join(lines)
 
 
-def incident_signature(reason):
-    """Ignora fechas y estados transitorios de recuperación de una incidencia."""
-    parts = [part for part in reason.split("; ") if "recuperación pendiente" not in part]
-    return panel.compact(re.sub(r"\d{2}/\d{2} \d{2}:\d{2}:\d{2}", "", "; ".join(parts)), limit=2000)
-
-
-def deliver_changes(telegram, chat, results, state, streaks, group=False):
-    tracking = state["group"] if group else state
-    notified = tracking.setdefault("notified", {})
-    current = {name: reason for name, reason in results.items() if reason}
-    for name in results:
-        streaks[name] = streaks.get(name, 0) + 1 if name in current else 0
-    new = {
-        name: reason for name, reason in current.items()
-        if (streaks[name] >= 2 or name.startswith("Timer")) and name not in notified and incident_signature(reason)
-    }
-    updated = {}
-    for name, reason in current.items():
-        if name not in notified:
-            continue
-        signature = incident_signature(reason)
-        if not signature or signature == incident_signature(notified[name]):
-            continue
-        # En el grupo, una incidencia abierta solo se actualiza si cambia su gravedad.
-        if group and panel.icon(reason) == panel.icon(notified[name]):
-            continue
-        updated[name] = reason
-    recovered = [name for name in notified if name in results and name not in current]
-    if not new and not updated and not recovered:
-        return
-    lines = [f"🔔 {TITLE} — {local_date(time.time())}"]
-    format_reason = panel.group_reason if group else panel.compact
-    lines.extend(f"{panel.icon(reason)} {name} · {format_reason(reason)}" for name, reason in new.items())
-    lines.extend(f"🟠 Actualización · {name}: {format_reason(reason)}" for name, reason in updated.items())
-    lines.extend(f"🟢 Recuperado · {name}" for name in recovered)
-    options = {"reply_markup": panel.alert_keyboard(group)}
-    if group and tracking.get("thread_id") is not None:
-        options["thread_id"] = tracking["thread_id"]
-    telegram.send(chat, "\n".join(lines), **options)
-    notified.update(new)
-    notified.update(updated)
-    for name in recovered:
-        notified.pop(name)
-    if not group:
-        history = state.setdefault("history", [])
-        at = time.time()
-        history.extend({"kind": "failure", "name": name, "reason": reason, "at": at} for name, reason in new.items())
-        history.extend({"kind": "update", "name": name, "reason": reason, "at": at} for name, reason in updated.items())
-        history.extend({"kind": "recovery", "name": name, "at": at} for name in recovered)
-        del history[:-100]
-    atomic_write(STATE, json.dumps(state))
+def daily_report(results, now):
+    failures = panel.active_failures(results)
+    if not failures:
+        return None
+    lines = [f"⚠️ {TITLE} · {now:%d/%m/%Y}", f"{len(failures)} puertos o timers con incidencias", ""]
+    for index, (name, reason) in enumerate(failures):
+        line = f"{panel.icon(reason)} {panel.compact(name, 90)} · {panel.group_reason(reason)}"
+        if len("\n".join([*lines, line])) > 3300:
+            lines.append(f"\n+ {len(failures) - index} incidencias. Consulta /alertas.")
+            break
+        lines.append(line)
+    return "\n".join(lines)
 
 
 class MonitorRuntime:
@@ -474,28 +418,37 @@ class MonitorRuntime:
         self.state = state
         self.telegram = telegram
         self.snapshot = panel.Snapshot()
-        self.streaks = {}
-        self.group_streaks = {}
         self.heartbeat = Heartbeat(HEARTBEAT_URL)
         self.next_scan = 0
         self.last_scan = 0
         self.state.setdefault("history", [])
+        group = self.state.get("group") or {}
+        self.state.setdefault("observed_failures", {**self.state.get("notified", {}), **group.get("notified", {})})
 
     def collect(self):
-        group = self.state.get("group") or {}
-        awaiting = {**self.state["notified"], **group.get("notified", {})}
-        self.snapshot = collect_snapshot(self.config, self.state["success"], awaiting)
+        self.snapshot = collect_snapshot(self.config, self.state["success"], self.state["observed_failures"])
+        self.state["observed_failures"] = {name: reason for name, reason in self.snapshot.results.items() if reason}
         self.last_scan = time.monotonic()
         atomic_write(STATE, json.dumps(self.state))
         return self.snapshot
 
-    def notify(self, chat):
-        deliver_changes(self.telegram, chat, self.snapshot.results, self.state, self.streaks)
-
-    def notify_group(self):
+    def notify_daily(self, now):
+        expected = dt.datetime.combine(now.date(), DAILY_ALERT_TIME)
+        date = now.date().isoformat()
+        if not expected <= now < expected + DAILY_ALERT_WINDOW or self.state.get("last_daily_report") == date:
+            return
         group = self.state.get("group")
-        if group:
-            deliver_changes(self.telegram, group["chat_id"], self.snapshot.results, self.state, self.group_streaks, group=True)
+        chat = group["chat_id"] if group else CHAT.read_text().strip() if CHAT.exists() else None
+        if not chat:
+            return
+        message = daily_report(self.snapshot.results, now)
+        if message:
+            self.telegram.send(chat, message, reply_markup=panel.alert_keyboard(group=bool(group)), thread_id=group.get("thread_id") if group else None)
+            history = self.state["history"]
+            history.extend({"kind": "failure", "name": name, "reason": reason, "at": now.timestamp()} for name, reason in panel.active_failures(self.snapshot.results))
+            del history[:-100]
+        self.state["last_daily_report"] = date
+        atomic_write(STATE, json.dumps(self.state))
 
     def scheduled_scan(self):
         snapshot = self.collect()
@@ -505,15 +458,10 @@ class MonitorRuntime:
             if reason:
                 LOG.warning("%s: %s", name, reason)
         self.heartbeat.ping()
-        if CHAT.exists():
-            try:
-                self.notify(CHAT.read_text().strip())
-            except RuntimeError as error:
-                LOG.warning("No se pudo avisar al chat privado: %s", error)
         try:
-            self.notify_group()
+            self.notify_daily(dt.datetime.now())
         except RuntimeError as error:
-            LOG.warning("No se pudo avisar al grupo: %s", error)
+            LOG.warning("No se pudo enviar el informe diario: %s", error)
 
     def refresh(self, force=False):
         age = time.monotonic() - self.last_scan
@@ -540,7 +488,7 @@ class MonitorRuntime:
             "👥 Alertas en tu grupo de Telegram",
             "1. Toca Agregar al grupo y elige el destino.",
             f"2. Si no aparece la confirmación, escribe /activar{suffix} en el grupo.",
-            "Listo. El grupo recibirá las alertas de fallos y recuperaciones.",
+            "El grupo recibirá un aviso a las 07:00 si hay puertos o timers con incidencias.",
             "",
             f"Cualquier miembro podrá usar /estado{suffix} y /alertas{suffix}.",
             f"Para desconectar el grupo, usa /desactivar{suffix} en el grupo o /desactivargrupo aquí.",
@@ -560,20 +508,14 @@ class MonitorRuntime:
             self.telegram.send(chat_id, "Ya hay otro destino vinculado. Desactívalo primero desde el chat privado del bot.", thread_id=thread_id)
             return
         if not existing:
-            self.state["group"] = {"chat_id": chat_id, "thread_id": thread_id, "title": chat.get("title", "Grupo"), "notified": {}}
-            self.group_streaks.clear()
+            self.state["group"] = {"chat_id": chat_id, "thread_id": thread_id, "title": chat.get("title", "Grupo")}
             atomic_write(STATE, json.dumps(self.state))
-            snapshot = self.refresh(force=True)
-            text, keyboard = panel.render_group(snapshot, "alerts")
-            self.telegram.show_panel(chat_id, "✅ <b>Alertas activadas</b>\nAvisaré de nuevos fallos y recuperaciones.\n\n" + text, keyboard, thread_id=thread_id)
-            self.state["group"]["notified"] = {name: reason for name, reason in snapshot.results.items() if reason and incident_signature(reason)}
-            atomic_write(STATE, json.dumps(self.state))
+            self.telegram.send(chat_id, "✅ HealthCheck activado. Avisos de puertos y timers a las 07:00 solo si hay incidencias. Consulta /estado o /alertas cuando lo necesites.", reply_markup=panel.alert_keyboard(group=True), thread_id=thread_id)
         else:
             self.telegram.send(chat_id, "✅ Las alertas del servidor ya están activadas aquí.", reply_markup=panel.alert_keyboard(group=True), thread_id=thread_id)
 
     def unbind_group(self):
         group = self.state.pop("group", None)
-        self.group_streaks.clear()
         atomic_write(STATE, json.dumps(self.state))
         return group
 
@@ -581,7 +523,7 @@ class MonitorRuntime:
 COMMAND_VIEWS = {
     "/estado": "home", "/status": "home", "/panel": "home", "/start": "home",
     "/detalles": "details",
-    "/puertos": "ports", "/servicios": "services", "/timers": "timers",
+    "/puertos": "ports", "/timers": "timers",
     "/alertas": "alerts", "/historial": "history", "/ayuda": "help", "/help": "help",
 }
 
@@ -677,9 +619,8 @@ def handle_message(runtime, message, linked_chat):
         if hmac.compare_digest(command, f"/vincular {secret}"):
             atomic_write(CHAT, chat)
             PAIRING.unlink()
-            runtime.telegram.send(chat, "✅ Bot vinculado. Recibirás alertas de fallos y recuperaciones.")
+            runtime.telegram.send(chat, "✅ HealthCheck vinculado. Recibirás un aviso diario a las 07:00 si hay incidencias.")
             runtime.show(chat, force=True)
-            runtime.notify(chat)
         return
     if chat != linked_chat or not command:
         return
@@ -717,7 +658,7 @@ def main():
     config = json.loads(CONFIG.read_text(encoding="utf-8"))
     state = load_state()
     if args.check:
-        snapshot = collect_snapshot(config, state["success"], state["notified"])
+        snapshot = collect_snapshot(config, state["success"], state.get("observed_failures", state.get("notified", {})))
         print(summary(snapshot.results, snapshot.checked_at))
         return
     telegram = Telegram(TOKEN.read_text())

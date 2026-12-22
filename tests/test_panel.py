@@ -1,3 +1,4 @@
+import datetime as dt
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,7 +27,7 @@ class PanelTests(unittest.TestCase):
 
     def test_overview_and_buttons(self):
         text, keyboard = panel.render(self.snapshot, [])
-        self.assertIn("2 correctas", text)
+        self.assertIn("1 correctas", text)
         self.assertIn("2 incidencias", text)
         self.assertIn("host&lt;interno&gt;", text)
         self.assertNotIn("<dato>", text)
@@ -60,7 +61,7 @@ class PanelTests(unittest.TestCase):
     def test_group_panel_is_compact_and_excludes_private_details(self):
         text, keyboard = panel.render_group(self.snapshot)
         self.assertNotIn("host&lt;interno&gt;", text)
-        self.assertIn("2/4 comprobaciones correctas", text)
+        self.assertIn("1/3 comprobaciones correctas", text)
         self.assertEqual(len(keyboard["inline_keyboard"]), 2)
         self.assertEqual(panel.parse_callback("grp:refresh:home:0", group=True), ("refresh", "home", 0))
         self.assertIsNone(panel.parse_callback("grp:view:timers:0", group=True))
@@ -144,20 +145,17 @@ class AccessTests(unittest.TestCase):
 
 
 class AlertTests(unittest.TestCase):
-    def test_podman_pending_does_not_repeat_a_failure_notification(self):
-        state = {"notified": {}, "success": {}, "offset": 0}
-        telegram = Mock()
-        streaks = {}
-        name = "Timers de salud de Podman (user)"
-        result = {name: "contenedor abc: ejecución fallida 22/12 01:07:48: exit-code, código 1"}
-        with tempfile.TemporaryDirectory() as folder, patch.object(monitor, "STATE", Path(folder) / "state.json"):
-            monitor.deliver_changes(telegram, "123", result, state, streaks)
-            monitor.deliver_changes(telegram, "123", {name: "contenedor def: recuperación pendiente de una ejecución completada correctamente; contenedor abc: ejecución fallida 22/12 01:11:55: exit-code, código 1"}, state, streaks)
-            monitor.deliver_changes(telegram, "123", {name: "recuperación pendiente de una comprobación de salud completada correctamente"}, state, streaks)
-            monitor.deliver_changes(telegram, "123", result, state, streaks)
-            self.assertEqual(telegram.send.call_count, 1)
-            monitor.deliver_changes(telegram, "123", {name: None}, state, streaks)
-            self.assertEqual(telegram.send.call_count, 2)
+    def test_daily_report_excludes_healthy_services_and_pending_recovery(self):
+        results = {"Puerto 80 (HTTP)": "sin respuesta", "Puerto 81 (HTTP)": None,
+                   "Servicio web.service (system)": "failed", "Timer backup.timer (system)": "ejecución fallida",
+                   "Timers de salud de Podman (user)": "recuperación pendiente de una comprobación"}
+        text = monitor.daily_report(results, dt.datetime(2026, 12, 22, 7))
+        self.assertIn("2 puertos o timers", text)
+        self.assertIn("Puerto 80", text)
+        self.assertIn("Timer backup.timer", text)
+        self.assertNotIn("Puerto 81", text)
+        self.assertNotIn("Servicio web", text)
+        self.assertNotIn("Podman", text)
 
     def test_finished_oneshot_is_displayed_as_successful(self):
         now = 1700000000
@@ -170,21 +168,39 @@ class AlertTests(unittest.TestCase):
         self.assertIsNone(reason)
         self.assertEqual(details[name]["service_state"], "Última ejecución correcta")
 
-    def test_history_and_recovery_remain_idempotent(self):
-        state = {"notified": {}, "success": {}, "offset": 0}
-        streaks = {}
+    def test_daily_notification_is_once_per_day_even_after_restart(self):
+        state = {"notified": {}, "success": {}, "offset": 0, "group": {"chat_id": "-123", "thread_id": 7}}
         telegram = Mock()
-        name = "Timer backup.timer (system)"
+        result = {"Timer backup.timer (system)": "ejecución fallida"}
+        runtime = monitor.MonitorRuntime({"interval_seconds": 60}, state, telegram)
+        runtime.snapshot = panel.Snapshot(result)
         with tempfile.TemporaryDirectory() as folder, patch.object(monitor, "STATE", Path(folder) / "state.json"):
-            monitor.deliver_changes(telegram, "123", {name: "ejecución fallida"}, state, streaks)
-            monitor.deliver_changes(telegram, "123", {name: "ejecución fallida"}, state, streaks)
-            monitor.deliver_changes(telegram, "123", {name: "recuperación pendiente de una ejecución"}, state, streaks)
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 6, 59))
+            telegram.send.assert_not_called()
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 7))
             self.assertEqual(telegram.send.call_count, 1)
-            monitor.deliver_changes(telegram, "123", {name: "ejecución parcial"}, state, streaks)
-            monitor.deliver_changes(telegram, "123", {name: None}, state, streaks)
-        self.assertEqual([event["kind"] for event in state["history"]], ["failure", "update", "recovery"])
-        self.assertEqual(state["notified"], {})
-        self.assertEqual(telegram.send.call_count, 3)
+            self.assertEqual(telegram.send.call_args.args[0], "-123")
+            self.assertEqual(telegram.send.call_args.kwargs["thread_id"], 7)
+            restarted = monitor.MonitorRuntime({"interval_seconds": 60}, monitor.load_state(), telegram)
+            restarted.snapshot = runtime.snapshot
+            restarted.notify_daily(dt.datetime(2026, 12, 22, 7, 1))
+            restarted.notify_daily(dt.datetime(2026, 12, 22, 13))
+            self.assertEqual(telegram.send.call_count, 1)
+            restarted.notify_daily(dt.datetime(2026, 12, 23, 7, 1))
+            self.assertEqual(telegram.send.call_count, 2)
+
+    def test_healthy_day_and_recovery_are_silent(self):
+        state = {"notified": {}, "success": {}, "offset": 0, "group": {"chat_id": "-123"}}
+        telegram = Mock()
+        runtime = monitor.MonitorRuntime({"interval_seconds": 60}, state, telegram)
+        runtime.snapshot = panel.Snapshot({"Puerto 80 (HTTP)": None})
+        with patch.object(monitor, "atomic_write"):
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 7))
+            runtime.snapshot = panel.Snapshot({"Puerto 80 (HTTP)": "sin respuesta"})
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 7, 2))
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 8))
+            telegram.send.assert_not_called()
+            self.assertEqual(state["last_daily_report"], "2026-12-22")
 
     def test_manual_refresh_does_not_count_as_an_alert_scan(self):
         state = {"notified": {}, "success": {}, "offset": 0}
@@ -192,33 +208,27 @@ class AlertTests(unittest.TestCase):
         snapshot = panel.Snapshot({"Puerto 80 (HTTP)": "sin respuesta"}, checked_at=1700000000)
         with patch.object(monitor, "collect_snapshot", return_value=snapshot), patch.object(monitor, "atomic_write"):
             self.assertIs(runtime.refresh(force=True), snapshot)
-        self.assertEqual(runtime.streaks, {})
         runtime.telegram.send.assert_not_called()
 
-    def test_group_delivery_is_independent_and_uses_thread(self):
-        state = {"notified": {}, "success": {}, "offset": 0, "group": {"chat_id": "-123", "thread_id": 7, "notified": {}}}
-        name = "Timer backup.timer (system)"
-        telegram = Mock()
-        streaks = {}
-        with tempfile.TemporaryDirectory() as folder, patch.object(monitor, "STATE", Path(folder) / "state.json"):
-            monitor.deliver_changes(telegram, "123", {name: "ejecución fallida"}, state, {})
-            monitor.deliver_changes(telegram, "-123", {name: "ejecución fallida"}, state, streaks, group=True)
-            self.assertEqual(state["notified"], state["group"]["notified"])
-            self.assertEqual(telegram.send.call_args.kwargs["thread_id"], 7)
-            monitor.deliver_changes(telegram, "-123", {name: None}, state, streaks, group=True)
-        self.assertIn(name, state["notified"])
-        self.assertEqual(state["group"]["notified"], {})
-
-    def test_group_activation_sends_one_initial_snapshot(self):
+    def test_private_delivery_when_group_not_linked(self):
         state = {"notified": {}, "success": {}, "offset": 0}
         telegram = Mock()
         runtime = monitor.MonitorRuntime({"interval_seconds": 60}, state, telegram)
-        snapshot = panel.Snapshot({"Puerto 8080 (HTTP)": "sin respuesta"}, checked_at=1700000000)
-        with patch.object(runtime, "refresh", return_value=snapshot), patch.object(monitor, "atomic_write"):
+        runtime.snapshot = panel.Snapshot({"Timer backup.timer (system)": "ejecución fallida"})
+        with tempfile.TemporaryDirectory() as folder, patch.object(monitor, "CHAT", Path(folder) / "chat_id"), patch.object(monitor, "atomic_write"):
+            monitor.CHAT.write_text("123")
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 7))
+            self.assertEqual(telegram.send.call_args.args[0], "123")
+
+    def test_group_activation_confirms_schedule_without_report(self):
+        state = {"notified": {}, "success": {}, "offset": 0}
+        telegram = Mock()
+        runtime = monitor.MonitorRuntime({"interval_seconds": 60}, state, telegram)
+        with patch.object(monitor, "atomic_write"):
             runtime.bind_group({"chat": {"id": -123, "title": "Grupo de pruebas"}})
-        telegram.show_panel.assert_called_once()
-        telegram.send.assert_not_called()
-        self.assertEqual(state["group"]["notified"], snapshot.results)
+        telegram.show_panel.assert_not_called()
+        telegram.send.assert_called_once()
+        self.assertIn("07:00", telegram.send.call_args.args[1])
 
 
 class HeartbeatTests(unittest.TestCase):

@@ -12,7 +12,6 @@ VIEWS = {
     "home": "Resumen",
     "details": "Detalles",
     "ports": "Puertos",
-    "services": "Servicios",
     "timers": "Timers",
     "alerts": "Alertas activas",
     "history": "Historial",
@@ -51,9 +50,13 @@ def icon(reason):
 def groups(results):
     return {
         "ports": [(name, reason) for name, reason in results.items() if name.startswith("Puerto ")],
-        "services": [(name, reason) for name, reason in results.items() if name.startswith("Servicio ")],
         "timers": [(name, reason) for name, reason in results.items() if name.startswith("Timer")],
     }
+
+
+def active_failures(results):
+    return [(name, reason) for name, reason in results.items()
+            if name.startswith(("Puerto ", "Timer")) and reason and not reason.startswith("recuperación pendiente")]
 
 
 def button(label, action, view, page=0, group=False):
@@ -74,7 +77,7 @@ def parse_callback(data, group=False):
 
 def keyboard(snapshot, view, page=0, pages=1):
     categories = groups(snapshot.results)
-    incidents = sum(bool(reason) for reason in snapshot.results.values())
+    incidents = len(active_failures(snapshot.results))
     rows = [[button("🔄 Actualizar", "refresh", view, page)]]
     if pages > 1:
         navigation = []
@@ -87,8 +90,8 @@ def keyboard(snapshot, view, page=0, pages=1):
         rows.append([button(f"🔔 Alertas ({incidents})", "view", "alerts"), button("📋 Detalles", "view", "details")])
     elif view == "details":
         rows.extend([
-            [button(f"🔌 Puertos ({len(categories['ports'])})", "view", "ports"), button(f"⚙️ Servicios ({len(categories['services'])})", "view", "services")],
-            [button(f"⏱️ Timers ({len(categories['timers'])})", "view", "timers"), button("🕘 Historial", "view", "history")],
+            [button(f"🔌 Puertos ({len(categories['ports'])})", "view", "ports"), button(f"⏱️ Timers ({len(categories['timers'])})", "view", "timers")],
+            [button("🕘 Historial", "view", "history")],
             [button("🏠 Inicio", "view", "home"), button("❔ Ayuda", "view", "help")],
         ])
     else:
@@ -108,7 +111,7 @@ def page_items(items, page):
 
 def count_line(label, items):
     total = len(items)
-    healthy = sum(not bool(reason) for _, reason in items)
+    healthy = total - len(active_failures(dict(items)))
     marker = "🟢" if healthy == total else "⚠️"
     return f"{marker} {label}  <b>{healthy}/{total}</b>"
 
@@ -135,9 +138,9 @@ def group_keyboard(view, page=0, pages=1):
 
 def render_group(snapshot, view="home", page=0):
     categories = groups(snapshot.results)
-    incidents = [(name, reason) for name, reason in snapshot.results.items() if reason]
-    total = len(snapshot.results)
-    lines = ["<b>🖥 Estado del servidor</b>", f"🕒 {clock(snapshot.checked_at)}"]
+    incidents = active_failures(snapshot.results)
+    total = sum(len(items) for items in categories.values())
+    lines = ["<b>🖥 HealthCheck</b>", f"🕒 {clock(snapshot.checked_at)}"]
     pages = 1
     if view == "alerts":
         part, page, pages = page_items(incidents, page)
@@ -149,11 +152,11 @@ def render_group(snapshot, view="home", page=0):
         if not part:
             lines.append("🟢 Todo operativo.")
     elif view == "help":
-        lines.extend(["", "/estado — estado general", "/alertas — fallos activos", "Las alertas y las recuperaciones llegan automáticamente a este grupo."])
+        lines.extend(["", "/estado — estado de puertos y timers", "/alertas — fallos activos", "Aviso diario a las 07:00 solo cuando hay incidencias."])
     else:
         lines.extend([
             "", f"<b>{'⚠️ ' + str(len(incidents)) + ' incidencias' if incidents else '🟢 Operativo' if total else 'Sin datos'}</b> · {total - len(incidents)}/{total} comprobaciones correctas",
-            count_line("Puertos", categories["ports"]), count_line("Servicios", categories["services"]), count_line("Timers", categories["timers"]),
+            count_line("Puertos", categories["ports"]), count_line("Timers", categories["timers"]),
         ])
         if incidents:
             lines.append("")
@@ -176,8 +179,6 @@ def item_lines(name, reason, detail):
             info.append(f"{detail['latency_ms']} ms")
         if info:
             lines.append("· ".join(info))
-    elif name.startswith("Servicio ") and detail.get("state"):
-        lines.append(escape(compact(detail["state"], 90)))
     elif name.startswith("Timers de salud de Podman"):
         if detail.get("count") is not None:
             lines.append(f"Contenedores supervisados: {detail['count']}")
@@ -198,15 +199,15 @@ def render(snapshot, history, view="home", page=0):
         view = "home"
     results = snapshot.results
     categories = groups(results)
-    incidents = [(name, reason) for name, reason in results.items() if reason]
-    lines = ["🖥 <b>MONITOR DE SERVICIOS</b>"]
+    incidents = active_failures(results)
+    lines = ["🖥 <b>HealthCheck</b>"]
     if snapshot.host:
         lines.append(f"<code>{escape(compact(snapshot.host, 80))}</code>")
     lines.append(f"🕒 {clock(snapshot.checked_at, include_year=True)} · hora del servidor")
     lines.append("")
     pages = 1
     if view == "home":
-        total = len(results)
+        total = sum(len(items) for items in categories.values())
         healthy = total - len(incidents)
         status = "🟢 OPERATIVO" if total and not incidents else "⚠️ REQUIERE ATENCIÓN" if incidents else "⏳ SIN DATOS"
         lines.extend([
@@ -214,7 +215,6 @@ def render(snapshot, history, view="home", page=0):
             f"<b>{healthy} correctas</b> · {len(incidents)} incidencias · {total} comprobaciones",
             "",
             count_line("Puertos", categories["ports"]),
-            count_line("Servicios", categories["services"]),
             count_line("Timers", categories["timers"]),
         ])
         if incidents:
@@ -224,7 +224,7 @@ def render(snapshot, history, view="home", page=0):
             if len(incidents) > 3:
                 lines.append(f"+ {len(incidents) - 3} más en Alertas")
     elif view == "details":
-        lines.extend(["<b>DETALLES DEL MONITOR</b>", count_line("Puertos", categories["ports"]), count_line("Servicios", categories["services"]), count_line("Timers", categories["timers"]), "Consulta la lista completa o el historial con los botones."])
+        lines.extend(["<b>DETALLES DEL MONITOR</b>", count_line("Puertos", categories["ports"]), count_line("Timers", categories["timers"]), "Consulta la lista completa o el historial con los botones."])
     elif view in categories or view == "alerts":
         items = incidents if view == "alerts" else categories[view]
         if view != "alerts":
@@ -244,7 +244,7 @@ def render(snapshot, history, view="home", page=0):
         if pages > 1:
             lines.append(f"Página {page + 1} de {pages}")
         if not part:
-            lines.append("Los nuevos fallos y recuperaciones aparecerán aquí.")
+            lines.append("Los avisos diarios de incidencias aparecerán aquí.")
         for event in part:
             kind = event.get("kind")
             marker = {"failure": "🔴 Fallo", "update": "🟠 Actualización", "recovery": "🟢 Recuperado"}.get(kind, "Aviso")
@@ -255,12 +255,12 @@ def render(snapshot, history, view="home", page=0):
         lines.extend([
             "<b>CÓMO USAR EL PANEL</b>",
             "<b>/estado</b> o <b>/panel</b> · abre el resumen.",
-            "<b>/puertos</b>, <b>/servicios</b>, <b>/timers</b> · abre cada categoría.",
+            "<b>/puertos</b> y <b>/timers</b> · abre cada categoría.",
             "<b>/alertas</b> y <b>/historial</b> · revisa incidencias y avisos.",
             "<b>/grupo</b> · instrucciones para recibir alertas en un grupo.",
             "<b>Actualizar</b> · solicita una nueva comprobación al servidor.",
             "",
             "🟢 Correcto · 🟠 Parcial o en recuperación · 🔴 Fallo",
-            "El panel es de consulta y las alertas automáticas siguen funcionando.",
+            "Aviso automático a las 07:00 solo si hay incidencias.",
         ])
     return "\n".join(lines), keyboard(snapshot, view, page, pages)

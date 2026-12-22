@@ -1,22 +1,26 @@
-# Monitor de servicios por Telegram
+# HealthCheck · Monitor de puertos y timers por Telegram
 
-Bot para administradores de servidores Linux que necesitan detectar la caída de aplicaciones, servicios y tareas programadas, y recibir alertas de recuperación desde cualquier lugar.
+Bot para administradores de servidores Linux que necesitan detectar puertos inactivos y tareas programadas con fallos desde cualquier lugar. Envía un resumen diario a las 07:00 únicamente si hay incidencias.
 
-![Demostración de los avisos de fallo y recuperación](docs/demo.png)
+**Ejemplo de aviso diario** con datos ilustrativos.
 
-![Panel interactivo de ejemplo](docs/panel.png)
-
-**Demo** · [Panel interactivo](docs/panel.png) y [avisos de ejemplo](docs/demo.png), con datos ilustrativos.
+> ⚠️ HealthCheck · 22/12/2026
+>
+> 2 puertos o timers con incidencias
+>
+> 🔴 Puerto 8080 (HTTP) · sin respuesta válida
+>
+> 🔴 Timer backup.timer (system) · ejecución fallida
 
 ## Características principales
 
-- Supervisa puertos HTTP y TCP, endpoints de salud y servicios del sistema y del usuario.
+- Supervisa puertos HTTP y TCP y sus endpoints de salud.
 - Detecta timers de systemd inactivos, ejecuciones omitidas, fallidas, que no arrancaron y que superan la duración prevista.
 - Descubre los timers de salud de Podman, cuyos nombres cambian al recrear los contenedores.
-- Envía avisos iniciales, actualizaciones de incidentes y notificaciones de recuperación. Los fallos persistentes se notifican sin repetir mensajes en cada revisión.
-- Ofrece un panel breve mediante `/estado`. Tiene tres opciones principales: actualizar, consultar alertas y abrir detalles de puertos, servicios, timers e historial.
+- Envía un único resumen diario a las 07:00 (hora local del servidor) cuando hay fallos. Las incidencias persistentes aparecen nuevamente al día siguiente.
+- Ofrece un panel breve mediante `/estado`. Tiene tres opciones principales: actualizar, consultar alertas y abrir detalles de puertos, timers e historial.
 - Permite enviar avisos automáticos a un grupo de Telegram autorizado por el propietario, con mensajes breves y consulta del estado general.
-- Puede enviar una señal de disponibilidad externa para detectar el apagado o la pérdida de conectividad del servidor completo.
+- Admite opcionalmente un supervisor externo para detectar la ausencia de señal de todo el servidor.
 - Muestra tiempos de respuesta y estados HTTP, el último y próximo disparo de los timers cuando están disponibles y la hora de la última revisión.
 - Los botones editan el mensaje del panel y permiten navegar por páginas. Los detalles completos permanecen en el chat privado vinculado. Los grupos autorizados pueden consultar el resumen y las alertas activas.
 - Conserva el estado de las incidencias durante los reinicios y arranca automáticamente mediante systemd.
@@ -45,7 +49,7 @@ nano config.json
 python3 monitor.py --check
 ```
 
-Sustituye los puertos, servicios y timers de ejemplo por los de tu servidor. Para cada timer de calendario se indican sus horas locales y un margen de tolerancia. Para los timers de intervalo se configura el máximo tiempo entre ejecuciones. Si los contenedores utilizan healthchecks de Podman, añade `system`, `user` o ambos a `podman_healthcheck_scopes` según los ámbitos que deban supervisarse.
+Sustituye los puertos y timers de ejemplo por los de tu servidor. Para cada timer de calendario se indican sus horas locales y un margen de tolerancia. Para los timers de intervalo se configura el máximo tiempo entre ejecuciones. Si los contenedores utilizan healthchecks de Podman, añade `system`, `user` o ambos a `podman_healthcheck_scopes` según los ámbitos que deban supervisarse.
 
 ### 2. Crear y vincular el bot
 
@@ -99,7 +103,7 @@ En una instalación existente, conserva su directorio de ejecución y adapta la 
 | `/grupo` | Instrucciones para activar alertas en un grupo, desde el chat privado |
 | `/ayuda` | Información sobre los comandos |
 
-El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles** en el chat privado permite revisar los puertos, servicios, timers y hasta 100 avisos recientes. Las consultas manuales no aceleran el umbral de alertas automáticas.
+El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles** en el chat privado permite revisar los puertos, timers y hasta 100 registros de avisos diarios. Las consultas manuales están disponibles en cualquier momento sin modificar el envío de las 07:00.
 
 ### Recibir alertas en un grupo de Telegram
 
@@ -107,11 +111,11 @@ El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles*
 2. Toca **Agregar al grupo** y elige el destino. El bot puede conservar su modo de privacidad y requiere permiso para enviar mensajes.
 3. Si Telegram no muestra la confirmación de activación, desde tu misma cuenta escribe `/activar@NombreDeTuBot` en ese grupo o tema.
 
-El bot confirmará la activación y comenzará a avisar de fallos y recuperaciones. Los miembros del grupo podrán escribir `/estado@NombreDeTuBot` o `/alertas@NombreDeTuBot`. El grupo recibe mensajes breves y las funciones detalladas quedan disponibles en el chat privado del propietario.
+El bot confirmará la activación. El grupo recibirá un resumen a las 07:00 si existen incidencias. Los miembros del grupo podrán escribir `/estado@NombreDeTuBot` o `/alertas@NombreDeTuBot`. El chat privado recibe los avisos diarios cuando no hay un grupo vinculado y permite realizar consultas detalladas en cualquier momento.
 
 El propietario puede desconectar el grupo con `/desactivar@NombreDeTuBot` desde el propio grupo o `/desactivargrupo` desde el chat privado. Se admite un destino de grupo por instalación.
 
-### Aviso de apagado completo o pérdida de Internet
+### Opcional · Aviso de apagado completo o pérdida de Internet
 
 Para detectar la falta de señal del servidor desde fuera de la red interna, configura un supervisor externo, por ejemplo [Healthchecks.io](https://healthchecks.io/).
 
@@ -143,9 +147,9 @@ systemctl --user restart monitor-servidor.service
 
 ## Decisiones técnicas y limitaciones
 
-- El inventario de puertos esperados y unidades permanentes es configurable, lo que permite detectar una aplicación que deja de escuchar y evitar alertas sobre puertos TCP efímeros.
-- En la configuración inicial, el intervalo de revisión es de 60 segundos. Los fallos HTTP, TCP y de servicios requieren dos comprobaciones consecutivas. Los fallos de timers se notifican en la siguiente revisión.
-- Los timers se comprueban tanto por su programación como por el resultado real del servicio. Una tarea `oneshot` puede estar inactiva entre ejecuciones. Tras un fallo, el aviso de recuperación requiere que el servicio termine correctamente. Los estados transitorios se agrupan en una misma incidencia para evitar actualizaciones repetidas.
+- El inventario de puertos y timers esperados es configurable, lo que permite detectar una aplicación que deja de escuchar y evitar alertas sobre puertos TCP efímeros.
+- En la configuración inicial, el intervalo de revisión es de 60 segundos. El primer informe diario se programa a las 07:00, con una ventana de diez minutos para completar la revisión o reintentar una entrega fallida. El estado persistente evita un segundo informe ese día, incluso tras reiniciar el proceso. Si la revisión diaria es correcta, el bot guarda silencio.
+- Los timers se comprueban tanto por su programación como por el resultado real del servicio. Una tarea `oneshot` puede estar inactiva entre ejecuciones. Las recuperaciones y cambios intermedios se reflejan en las consultas manuales.
 - Si una tarea termina con código 2 y sus registros contienen un resumen `CORRIDA | FIN | ... errores=N advertencias=M`, el monitor incorpora los recuentos para distinguir una ejecución parcial de un fallo con errores.
 - El bot utiliza conexiones HTTPS salientes y consulta los mensajes mediante la API de Telegram. Funciona con un servidor accesible únicamente desde una red interna, siempre que tenga salida a Internet.
 - El panel usa botones nativos de Telegram y muestra la instantánea obtenida directamente por el monitor, con hora del servidor. Recibirá alertas automáticas sin mantener el panel abierto. No utiliza un servidor web público ni requiere VPN para la consulta.

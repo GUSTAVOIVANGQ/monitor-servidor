@@ -5,10 +5,6 @@
   "http_overrides": {
     "8080": {"path": "/health"}
   },
-  "services": {
-    "system": ["sshd.service"],
-    "user": []
-  },
   "podman_healthcheck_scopes": [],
   "timers": [
     {"scope": "system", "unit": "backup.timer", "hours": [1], "grace_minutes": 10, "run_limit_minutes": 120},

@@ -3,6 +3,8 @@ chat_id
 pairing
 state.json
 heartbeat_url
+heartbeat_url.disabled
+heartbeat_url.pending
 config.json
 OPERACION_LOCAL.md
 *.tmp
