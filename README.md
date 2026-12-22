@@ -1,6 +1,18 @@
 # HealthCheck · Monitor de puertos y timers por Telegram
 
-Bot para administradores de servidores Linux que necesitan detectar puertos inactivos y tareas programadas con fallos desde cualquier lugar. Envía un resumen diario a las 09:00 únicamente si hay incidencias.
+Bot de Telegram para equipos que administran servidores Linux. Supervisa los puertos de sus aplicaciones y las tareas programadas de systemd, con consultas desde cualquier red y un aviso diario a las **09:00** cuando hay incidencias.
+
+**Demo:** [@HealthCheck_GG_bot](https://t.me/HealthCheck_GG_bot) · El acceso a las consultas de esta instancia está restringido al equipo autorizado.
+
+![Panel de estado de HealthCheck en Telegram con 30 puertos y 4 timers operativos](docs/estado.png)
+
+## Capturas de Telegram
+
+| Ayuda y navegación | Historial y menú de comandos |
+| --- | --- |
+| <img src="docs/ayuda.png" alt="Ayuda de HealthCheck con comandos y botones" width="340"> | <img src="docs/historial.png" alt="Historial de avisos de HealthCheck y menú de comandos" width="340"> |
+
+Capturas reales del bot con identificadores operativos ocultos. El historial conserva también eventos de configuraciones anteriores.
 
 **Ejemplo de aviso diario** con datos ilustrativos.
 
@@ -17,9 +29,9 @@ Bot para administradores de servidores Linux que necesitan detectar puertos inac
 - Supervisa puertos HTTP y TCP y sus endpoints de salud.
 - Detecta timers de systemd inactivos, ejecuciones omitidas, fallidas, que no arrancaron y que superan la duración prevista.
 - Descubre los timers de salud de Podman, cuyos nombres cambian al recrear los contenedores.
-- Envía un único resumen diario a las 09:00 (hora local del servidor) cuando hay fallos. Las incidencias persistentes aparecen nuevamente al día siguiente.
+- Envía un único resumen diario a las 09:00 (hora local del servidor) cuando hay fallos. Las incidencias persistentes aparecen nuevamente al día siguiente. Cuando todo está correcto, permanece en silencio.
 - Ofrece un panel breve mediante `/estado`. Tiene tres opciones principales: actualizar, consultar alertas y abrir detalles de puertos, timers e historial.
-- Permite enviar avisos automáticos a un grupo de Telegram autorizado por el propietario, con mensajes breves y consulta del estado general.
+- Permite enviar avisos automáticos a un grupo privado de Telegram autorizado por el propietario, con mensajes breves y consulta del estado general.
 - Admite opcionalmente un supervisor externo para detectar la ausencia de señal de todo el servidor.
 - Muestra tiempos de respuesta y estados HTTP, el último y próximo disparo de los timers cuando están disponibles y la hora de la última revisión.
 - Los botones editan el mensaje del panel y permiten navegar por páginas. Los detalles completos permanecen en el chat privado vinculado. Los grupos autorizados pueden consultar el resumen y las alertas activas.
@@ -100,6 +112,8 @@ En una instalación existente, conserva su directorio de ejecución y adapta la 
 | --- | --- |
 | `/estado` | Resumen de disponibilidad |
 | `/alertas` | Incidencias activas |
+| `/puertos` y `/timers` | Detalle de las comprobaciones, desde el chat privado |
+| `/historial` | Historial de los avisos, desde el chat privado |
 | `/grupo` | Instrucciones para activar alertas en un grupo, desde el chat privado |
 | `/ayuda` | Información sobre los comandos |
 
@@ -114,6 +128,10 @@ El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles*
 El bot confirmará la activación. El grupo recibirá un resumen a las 09:00 si existen incidencias. Los miembros del grupo podrán escribir `/estado@NombreDeTuBot` o `/alertas@NombreDeTuBot`. El chat privado recibe los avisos diarios cuando no hay un grupo vinculado y permite realizar consultas detalladas en cualquier momento.
 
 El propietario puede desconectar el grupo con `/desactivar@NombreDeTuBot` desde el propio grupo o `/desactivargrupo` desde el chat privado. Se admite un destino de grupo por instalación.
+
+### Acceso y privacidad
+
+El propietario vincula su chat privado mediante un código de un solo uso y autoriza el grupo de trabajo. Los integrantes del grupo pueden consultar el estado y las incidencias. El código verifica la identidad y el chat antes de atender comandos o botones. Las consultas son de lectura y el bot utiliza conexiones salientes hacia Telegram, por lo que puede funcionar con un servidor en una red interna.
 
 ### Opcional · Aviso de apagado completo o pérdida de Internet
 
@@ -163,8 +181,9 @@ systemctl --user restart monitor-servidor.service
 ```text
 monitor-servidor/
 ├── docs/
-│   ├── demo.png
-│   └── panel.png
+│   ├── estado.png
+│   ├── ayuda.png
+│   └── historial.png
 ├── config.example.json
 ├── monitor.py
 ├── panel.py
