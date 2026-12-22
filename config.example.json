@@ -1,0 +1,17 @@
+{
+  "interval_seconds": 60,
+  "http_ports": [8080],
+  "tcp_ports": [22],
+  "http_overrides": {
+    "8080": {"path": "/health"}
+  },
+  "services": {
+    "system": ["sshd.service"],
+    "user": []
+  },
+  "podman_healthcheck_scopes": [],
+  "timers": [
+    {"scope": "system", "unit": "backup.timer", "hours": [1], "grace_minutes": 10, "run_limit_minutes": 120},
+    {"scope": "system", "unit": "healthcheck.timer", "max_gap_minutes": 10, "run_limit_minutes": 5}
+  ]
+}

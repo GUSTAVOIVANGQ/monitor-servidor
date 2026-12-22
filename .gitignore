@@ -1,0 +1,8 @@
+token
+chat_id
+pairing
+state.json
+config.json
+OPERACION_LOCAL.md
+*.tmp
+__pycache__/
