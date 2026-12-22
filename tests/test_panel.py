@@ -28,12 +28,15 @@ class PanelTests(unittest.TestCase):
         text, keyboard = panel.render(self.snapshot, [])
         self.assertIn("2 correctas", text)
         self.assertIn("2 incidencias", text)
-        self.assertIn("50.0%", text)
         self.assertIn("host&lt;interno&gt;", text)
         self.assertNotIn("<dato>", text)
         actions = [button["callback_data"] for row in keyboard["inline_keyboard"] for button in row]
         self.assertIn("mon:refresh:home:0", actions)
-        self.assertIn("mon:view:timers:0", actions)
+        self.assertIn("mon:view:details:0", actions)
+        self.assertNotIn("mon:view:timers:0", actions)
+        self.assertLessEqual(len(actions), 3)
+        _, detail_keyboard = panel.render(self.snapshot, [], "details")
+        self.assertIn("mon:view:timers:0", [button["callback_data"] for row in detail_keyboard["inline_keyboard"] for button in row])
 
     def test_timer_metadata_and_port_pagination(self):
         text, _ = panel.render(self.snapshot, [], "timers")
@@ -54,10 +57,21 @@ class PanelTests(unittest.TestCase):
         self.assertIsNone(panel.parse_callback("mon:view:secret:0"))
         self.assertIsNone(panel.parse_callback("mon:view:ports:-1"))
 
+    def test_group_panel_is_compact_and_excludes_private_details(self):
+        text, keyboard = panel.render_group(self.snapshot)
+        self.assertNotIn("host&lt;interno&gt;", text)
+        self.assertIn("2/4 comprobaciones correctas", text)
+        self.assertEqual(len(keyboard["inline_keyboard"]), 2)
+        self.assertEqual(panel.parse_callback("grp:refresh:home:0", group=True), ("refresh", "home", 0))
+        self.assertIsNone(panel.parse_callback("grp:view:timers:0", group=True))
+        self.assertIsNone(panel.parse_callback("mon:view:timers:0", group=True))
+
 
 class AccessTests(unittest.TestCase):
     def setUp(self):
         self.runtime = Mock()
+        self.runtime.state = {}
+        self.runtime.telegram.username = "demo_bot"
         self.query = {
             "id": "callback-1",
             "from": {"id": 123},
@@ -87,8 +101,64 @@ class AccessTests(unittest.TestCase):
         monitor.handle_message(self.runtime, message, "999")
         self.runtime.show.assert_not_called()
 
+    def test_only_linked_owner_can_activate_group(self):
+        message = {"chat": {"type": "supergroup", "id": -123}, "from": {"id": 999}, "text": "/activar@demo_bot"}
+        monitor.handle_message(self.runtime, message, "123")
+        self.runtime.bind_group.assert_not_called()
+        message["from"]["id"] = 123
+        monitor.handle_message(self.runtime, message, "123")
+        self.runtime.bind_group.assert_called_once_with(message)
+
+    def test_group_invitation_link_activates_only_for_owner(self):
+        message = {"chat": {"type": "supergroup", "id": -123}, "from": {"id": 123}, "text": "/start@demo_bot activar"}
+        monitor.handle_message(self.runtime, message, "123")
+        self.runtime.bind_group.assert_called_once_with(message)
+        self.runtime.reset_mock()
+        message["from"]["id"] = 456
+        monitor.handle_message(self.runtime, message, "123")
+        self.runtime.bind_group.assert_not_called()
+
+    def test_only_linked_group_members_can_query_group_summary(self):
+        self.runtime.state["group"] = {"chat_id": "-123", "thread_id": 7}
+        message = {"chat": {"type": "supergroup", "id": -123}, "from": {"id": 999}, "text": "/estado@demo_bot", "message_thread_id": 7}
+        monitor.handle_message(self.runtime, message, "123")
+        self.runtime.show_group.assert_called_once_with("home", force=True)
+        self.runtime.reset_mock()
+        message["message_thread_id"] = 8
+        monitor.handle_message(self.runtime, message, "123")
+        self.runtime.show_group.assert_not_called()
+        message["message_thread_id"] = 7
+        message["chat"]["id"] = -456
+        monitor.handle_message(self.runtime, message, "123")
+        self.runtime.show_group.assert_not_called()
+
+    def test_group_callback_cannot_request_private_details(self):
+        self.runtime.state["group"] = {"chat_id": "-123", "thread_id": None}
+        self.query["message"]["chat"] = {"type": "supergroup", "id": -123}
+        self.query["data"] = "mon:view:timers:0"
+        monitor.handle_callback(self.runtime, self.query, "123")
+        self.runtime.show_group.assert_not_called()
+        self.query["data"] = "grp:refresh:alerts:0"
+        monitor.handle_callback(self.runtime, self.query, "123")
+        self.runtime.show_group.assert_called_once_with("alerts", 0, 45, force=True)
+
 
 class AlertTests(unittest.TestCase):
+    def test_podman_pending_does_not_repeat_a_failure_notification(self):
+        state = {"notified": {}, "success": {}, "offset": 0}
+        telegram = Mock()
+        streaks = {}
+        name = "Timers de salud de Podman (user)"
+        result = {name: "contenedor abc: ejecución fallida 22/12 01:07:48: exit-code, código 1"}
+        with tempfile.TemporaryDirectory() as folder, patch.object(monitor, "STATE", Path(folder) / "state.json"):
+            monitor.deliver_changes(telegram, "123", result, state, streaks)
+            monitor.deliver_changes(telegram, "123", {name: "contenedor def: recuperación pendiente de una ejecución completada correctamente; contenedor abc: ejecución fallida 22/12 01:11:55: exit-code, código 1"}, state, streaks)
+            monitor.deliver_changes(telegram, "123", {name: "recuperación pendiente de una comprobación de salud completada correctamente"}, state, streaks)
+            monitor.deliver_changes(telegram, "123", result, state, streaks)
+            self.assertEqual(telegram.send.call_count, 1)
+            monitor.deliver_changes(telegram, "123", {name: None}, state, streaks)
+            self.assertEqual(telegram.send.call_count, 2)
+
     def test_finished_oneshot_is_displayed_as_successful(self):
         now = 1700000000
         spec = {"scope": "system", "unit": "backup.timer", "max_gap_minutes": 60, "run_limit_minutes": 30}
@@ -124,6 +194,47 @@ class AlertTests(unittest.TestCase):
             self.assertIs(runtime.refresh(force=True), snapshot)
         self.assertEqual(runtime.streaks, {})
         runtime.telegram.send.assert_not_called()
+
+    def test_group_delivery_is_independent_and_uses_thread(self):
+        state = {"notified": {}, "success": {}, "offset": 0, "group": {"chat_id": "-123", "thread_id": 7, "notified": {}}}
+        name = "Timer backup.timer (system)"
+        telegram = Mock()
+        streaks = {}
+        with tempfile.TemporaryDirectory() as folder, patch.object(monitor, "STATE", Path(folder) / "state.json"):
+            monitor.deliver_changes(telegram, "123", {name: "ejecución fallida"}, state, {})
+            monitor.deliver_changes(telegram, "-123", {name: "ejecución fallida"}, state, streaks, group=True)
+            self.assertEqual(state["notified"], state["group"]["notified"])
+            self.assertEqual(telegram.send.call_args.kwargs["thread_id"], 7)
+            monitor.deliver_changes(telegram, "-123", {name: None}, state, streaks, group=True)
+        self.assertIn(name, state["notified"])
+        self.assertEqual(state["group"]["notified"], {})
+
+
+class HeartbeatTests(unittest.TestCase):
+    def test_optional_heartbeat_posts_empty_body(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "heartbeat_url"
+            heartbeat = monitor.Heartbeat(path)
+            self.assertIsNone(heartbeat.ping())
+            path.write_text("https://heartbeat.example/check", encoding="utf-8")
+            opener = Mock()
+            opener.open.return_value.__enter__ = Mock(return_value=Mock(status=200))
+            opener.open.return_value.__exit__ = Mock(return_value=False)
+            with patch.object(monitor.urllib.request, "build_opener", return_value=opener):
+                self.assertTrue(heartbeat.ping())
+                request = opener.open.call_args.args[0]
+                self.assertEqual(request.get_method(), "POST")
+                self.assertEqual(request.data, b"")
+
+    def test_heartbeat_failure_does_not_raise_or_expose_url(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "heartbeat_url"
+            path.write_text("https://heartbeat.example/secret", encoding="utf-8")
+            heartbeat = monitor.Heartbeat(path)
+            with patch.object(monitor.urllib.request, "build_opener") as build, self.assertLogs(monitor.LOG, level="WARNING") as logged:
+                build.return_value.open.side_effect = OSError("secret URL")
+                self.assertFalse(heartbeat.ping())
+            self.assertNotIn("secret", " ".join(logged.output))
 
 
 class TelegramTests(unittest.TestCase):

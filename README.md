@@ -14,9 +14,11 @@ Bot para administradores de servidores Linux que necesitan detectar la caída de
 - Detecta timers de systemd inactivos, ejecuciones omitidas, fallidas, que no arrancaron y que superan la duración prevista.
 - Descubre los timers de salud de Podman, cuyos nombres cambian al recrear los contenedores.
 - Envía avisos iniciales, actualizaciones de incidentes y notificaciones de recuperación. Los fallos persistentes se notifican sin repetir mensajes en cada revisión.
-- Ofrece un panel interactivo en Telegram mediante `/estado`, con resumen de salud, puertos, servicios, timers, alertas, historial y actualización en vivo.
+- Ofrece un panel breve mediante `/estado`. Tiene tres opciones principales: actualizar, consultar alertas y abrir detalles de puertos, servicios, timers e historial.
+- Permite enviar avisos automáticos a un grupo de Telegram autorizado por el propietario, con mensajes breves y consulta del estado general.
+- Puede enviar una señal de disponibilidad externa para detectar el apagado o la pérdida de conectividad del servidor completo.
 - Muestra tiempos de respuesta y estados HTTP, el último y próximo disparo de los timers cuando están disponibles y la hora de la última revisión.
-- Los botones editan el mensaje del panel y permiten navegar por páginas. Las consultas están limitadas al chat privado vinculado y el panel funciona en modo de solo lectura.
+- Los botones editan el mensaje del panel y permiten navegar por páginas. Los detalles completos permanecen en el chat privado vinculado. Los grupos autorizados pueden consultar el resumen y las alertas activas.
 - Conserva el estado de las incidencias durante los reinicios y arranca automáticamente mediante systemd.
 
 ## Stack tecnológico
@@ -92,15 +94,43 @@ En una instalación existente, conserva su directorio de ejecución y adapta la 
 
 | Comando de Telegram | Función |
 | --- | --- |
-| `/estado` o `/panel` | Resumen de disponibilidad y acceso a todo el panel |
-| `/puertos` | Puertos HTTP y TCP, estado y tiempo de respuesta |
-| `/servicios` | Estado de los servicios de systemd |
-| `/timers` | Tareas programadas y últimas ejecuciones |
+| `/estado` | Resumen de disponibilidad |
 | `/alertas` | Incidencias activas |
-| `/historial` | Hasta 100 avisos enviados recientemente |
-| `/ayuda` | Información sobre comandos y estados del panel |
+| `/grupo` | Instrucciones para activar alertas en un grupo, desde el chat privado |
+| `/ayuda` | Información sobre los comandos |
 
-El botón **Actualizar ahora** realiza una comprobación nueva. La navegación entre categorías utiliza la revisión más reciente; dos toques consecutivos en menos de dos segundos reutilizan la misma comprobación. Las consultas manuales no aceleran el umbral de alertas automáticas.
+El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles** en el chat privado permite revisar los puertos, servicios, timers y hasta 100 avisos recientes. Las consultas manuales no aceleran el umbral de alertas automáticas.
+
+### Recibir alertas en un grupo de Telegram
+
+1. Abre el bot en tu chat privado y escribe `/grupo`.
+2. Toca **Agregar al grupo** y elige el destino. El bot puede conservar su modo de privacidad y requiere permiso para enviar mensajes.
+3. Si Telegram no muestra la confirmación de activación, desde tu misma cuenta escribe `/activar@NombreDeTuBot` en ese grupo o tema.
+
+El bot confirmará la activación y comenzará a avisar de fallos y recuperaciones. Los miembros del grupo podrán escribir `/estado@NombreDeTuBot` o `/alertas@NombreDeTuBot`. El grupo recibe mensajes breves y las funciones detalladas quedan disponibles en el chat privado del propietario.
+
+El propietario puede desconectar el grupo con `/desactivar@NombreDeTuBot` desde el propio grupo o `/desactivargrupo` desde el chat privado. Se admite un destino de grupo por instalación.
+
+### Aviso de apagado completo o pérdida de Internet
+
+Para detectar la falta de señal del servidor desde fuera de la red interna, configura un supervisor externo, por ejemplo [Healthchecks.io](https://healthchecks.io/).
+
+1. Crea una comprobación de tipo **Simple** con periodo de 1 minuto y gracia de 2 minutos (o un margen mayor, según la red).
+2. Configura su [integración con Telegram](https://healthchecks.io/integrations/telegram/) en el chat privado o grupo donde quieras recibir los avisos de caída y regreso.
+3. Guarda la URL de ping en el directorio de ejecución del monitor con permisos restringidos.
+
+```bash
+cd "$HOME/.local/share/monitor-servidor"
+umask 077
+read -rs -p 'URL privada del supervisor externo: ' ping_url
+printf '\n'
+printf '%s\n' "$ping_url" > heartbeat_url
+unset ping_url
+chmod 600 heartbeat_url
+systemctl --user restart monitor-servidor.service
+```
+
+El monitor envía un POST vacío por HTTPS después de cada revisión programada. El supervisor detecta la ausencia de señales y notifica desde su propia infraestructura. La URL de ping es una credencial y se mantiene fuera de Git. El monitor también puede detectar mediante esta señal que su propio proceso dejó de funcionar. Una ausencia de señal no distingue por sí sola entre apagado del equipo, pérdida de Internet y detención del monitor.
 
 Para editar el inventario instalado y aplicar los cambios:
 
@@ -115,13 +145,13 @@ systemctl --user restart monitor-servidor.service
 
 - El inventario de puertos esperados y unidades permanentes es configurable, lo que permite detectar una aplicación que deja de escuchar y evitar alertas sobre puertos TCP efímeros.
 - En la configuración inicial, el intervalo de revisión es de 60 segundos. Los fallos HTTP, TCP y de servicios requieren dos comprobaciones consecutivas. Los fallos de timers se notifican en la siguiente revisión.
-- Los timers se comprueban tanto por su programación como por el resultado real del servicio. Una tarea `oneshot` puede estar inactiva entre ejecuciones. Tras un fallo, el aviso de recuperación requiere que el servicio termine correctamente.
+- Los timers se comprueban tanto por su programación como por el resultado real del servicio. Una tarea `oneshot` puede estar inactiva entre ejecuciones. Tras un fallo, el aviso de recuperación requiere que el servicio termine correctamente. Los estados transitorios se agrupan en una misma incidencia para evitar actualizaciones repetidas.
 - Si una tarea termina con código 2 y sus registros contienen un resumen `CORRIDA | FIN | ... errores=N advertencias=M`, el monitor incorpora los recuentos para distinguir una ejecución parcial de un fallo con errores.
 - El bot utiliza conexiones HTTPS salientes y consulta los mensajes mediante la API de Telegram. Funciona con un servidor accesible únicamente desde una red interna, siempre que tenga salida a Internet.
 - El panel usa botones nativos de Telegram y muestra la instantánea obtenida directamente por el monitor, con hora del servidor. Recibirá alertas automáticas sin mantener el panel abierto. No utiliza un servidor web público ni requiere VPN para la consulta.
-- El archivo `config.json` contiene el inventario de cada instalación. `token`, `chat_id`, `pairing` y `state.json` contienen datos de operación privados. Estos archivos se excluyen mediante `.gitignore`, junto con cualquier nota privada `OPERACION_LOCAL.md`. El repositorio incluye una configuración ilustrativa en `config.example.json`.
+- El archivo `config.json` contiene el inventario de cada instalación. `token`, `chat_id`, `pairing`, `state.json` y `heartbeat_url` contienen datos de operación privados. Estos archivos se excluyen mediante `.gitignore`, junto con cualquier nota privada `OPERACION_LOCAL.md`. El repositorio incluye una configuración ilustrativa en `config.example.json`.
 - Los cambios en la infraestructura requieren actualizar el inventario por instalación. Los servicios de salud de Podman se descubren automáticamente en los ámbitos activados.
-- Una interrupción total del servidor o de su conectividad con Telegram impide enviar alertas inmediatamente. La detección de ese escenario requiere un supervisor externo con un control de disponibilidad periódico.
+- El aviso de una interrupción total depende del supervisor externo configurado. Si el servidor pierde Internet, será ese supervisor quien envíe la alerta de falta de señal.
 
 ## Estructura del proyecto
 

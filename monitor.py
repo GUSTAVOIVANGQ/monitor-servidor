@@ -14,6 +14,7 @@ import socket
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import panel
@@ -25,6 +26,7 @@ STATE = ROOT / "state.json"
 TOKEN = ROOT / "token"
 PAIRING = ROOT / "pairing"
 CHAT = ROOT / "chat_id"
+HEARTBEAT_URL = ROOT / "heartbeat_url"
 LOG = logging.getLogger("monitor")
 TITLE = "Monitor del servidor"
 
@@ -32,6 +34,38 @@ TITLE = "Monitor del servidor"
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class Heartbeat:
+    """Señal saliente opcional hacia un supervisor externo independiente."""
+
+    def __init__(self, path):
+        self.path = path
+        self.last_ok = None
+
+    def ping(self):
+        if not self.path.exists():
+            return None
+        try:
+            target = self.path.read_text(encoding="utf-8").strip()
+            url = urllib.parse.urlsplit(target)
+            if url.scheme != "https" or not url.netloc or url.username or url.password or url.fragment:
+                raise ValueError("Se requiere una URL HTTPS válida")
+            request = urllib.request.Request(target, data=b"", method="POST")
+            opener = urllib.request.build_opener(NoRedirect())
+            with opener.open(request, timeout=8) as response:
+                if not 200 <= response.status < 300:
+                    raise OSError("Respuesta inesperada")
+            ok = True
+        except (OSError, ValueError, urllib.error.URLError):
+            ok = False
+        if ok != self.last_ok:
+            if ok:
+                LOG.info("Señal de disponibilidad externa confirmada")
+            else:
+                LOG.warning("No se pudo enviar la señal de disponibilidad externa")
+        self.last_ok = ok
+        return ok
 
 
 def atomic_write(path, value):
@@ -239,12 +273,19 @@ def check_podman_healthchecks(scope, now, awaiting_recovery=False, details=None)
         if not units:
             return label, "no hay timers de salud de los contenedores esperados"
         failures = []
+        pending = []
         for unit in units:
             spec = {"scope": scope, "unit": unit, "max_gap_minutes": 3, "run_limit_minutes": 3, "new_timer_grace_minutes": 3}
             _, reason = check_timer(spec, {}, now, awaiting_recovery)
-            if reason:
+            if reason and reason.startswith("recuperación pendiente"):
+                pending.append(unit)
+            elif reason:
                 failures.append(f"contenedor {unit[:12]}: {reason}")
-        return label, "; ".join(failures) or None
+        if failures:
+            return label, "; ".join(failures)
+        if pending:
+            return label, "recuperación pendiente de una comprobación de salud completada correctamente"
+        return label, None
     except (OSError, subprocess.SubprocessError):
         return label, "no fue posible descubrir los timers de salud"
 
@@ -285,6 +326,7 @@ class TelegramError(RuntimeError):
 class Telegram:
     def __init__(self, token):
         self.token = token.strip()
+        self.username = None
 
     def request(self, method, payload):
         request = urllib.request.Request(
@@ -309,7 +351,7 @@ class Telegram:
             # No registrar la URL: contiene el token del bot.
             raise RuntimeError(f"Telegram no disponible ({type(error).__name__})") from None
 
-    def send(self, chat, message, reply_markup=None):
+    def send(self, chat, message, reply_markup=None, thread_id=None):
         chunks = []
         chunk = ""
         for line in message.splitlines():
@@ -324,11 +366,13 @@ class Telegram:
             chunks.append(chunk)
         for index, text in enumerate(chunks):
             payload = {"chat_id": chat, "text": text}
+            if thread_id is not None:
+                payload["message_thread_id"] = thread_id
             if reply_markup and index == len(chunks) - 1:
                 payload["reply_markup"] = reply_markup
             self.request("sendMessage", payload)
 
-    def show_panel(self, chat, text, keyboard, message_id=None):
+    def show_panel(self, chat, text, keyboard, message_id=None, thread_id=None):
         payload = {"chat_id": chat, "text": text, "parse_mode": "HTML", "reply_markup": keyboard}
         if message_id is not None:
             try:
@@ -338,6 +382,8 @@ class Telegram:
                     return None
                 if error.code != 400 or not any(fragment in error.description for fragment in ("message to edit not found", "message can't be edited", "message can not be edited")):
                     raise
+        if thread_id is not None:
+            payload["message_thread_id"] = thread_id
         return self.request("sendMessage", payload)
 
     def acknowledge(self, query_id, text=None):
@@ -351,15 +397,15 @@ class Telegram:
                 raise
 
     def register_commands(self):
-        self.request("setMyCommands", {"commands": [
-            {"command": "estado", "description": "Ver panel interactivo en vivo"},
-            {"command": "puertos", "description": "Ver comprobaciones HTTP y TCP"},
-            {"command": "servicios", "description": "Ver estado de los servicios"},
-            {"command": "timers", "description": "Ver tareas programadas"},
-            {"command": "alertas", "description": "Ver incidencias activas"},
-            {"command": "historial", "description": "Ver avisos y recuperaciones"},
+        self.username = self.request("getMe", {}).get("username")
+        commands = [
+            {"command": "estado", "description": "Estado del servidor"},
+            {"command": "alertas", "description": "Fallos activos"},
             {"command": "ayuda", "description": "Cómo usar el monitor"},
-        ]})
+        ]
+        self.request("setMyCommands", {"commands": commands})
+        self.request("setMyCommands", {"scope": {"type": "all_group_chats"}, "commands": commands})
+        self.request("setMyCommands", {"scope": {"type": "all_private_chats"}, "commands": [*commands[:2], {"command": "grupo", "description": "Cómo activar alertas en un grupo"}, commands[2]]})
 
 
 def summary(results, checked_at=None):
@@ -369,35 +415,56 @@ def summary(results, checked_at=None):
     return "\n".join(lines)
 
 
-def deliver_changes(telegram, chat, results, state, streaks):
-    notified = state["notified"]
+def incident_signature(reason):
+    """Ignora fechas y estados transitorios de recuperación de una incidencia."""
+    parts = [part for part in reason.split("; ") if "recuperación pendiente" not in part]
+    return panel.compact(re.sub(r"\d{2}/\d{2} \d{2}:\d{2}:\d{2}", "", "; ".join(parts)), limit=2000)
+
+
+def deliver_changes(telegram, chat, results, state, streaks, group=False):
+    tracking = state["group"] if group else state
+    notified = tracking.setdefault("notified", {})
     current = {name: reason for name, reason in results.items() if reason}
     for name in results:
         streaks[name] = streaks.get(name, 0) + 1 if name in current else 0
-    new = {name: reason for name, reason in current.items() if (streaks[name] >= 2 or name.startswith("Timer")) and name not in notified}
-    updated = {
+    new = {
         name: reason for name, reason in current.items()
-        if name in notified and not reason.startswith("recuperación pendiente")
-        and re.sub(r"\d{2}/\d{2} \d{2}:\d{2}:\d{2}", "", reason) != re.sub(r"\d{2}/\d{2} \d{2}:\d{2}:\d{2}", "", notified[name])
+        if (streaks[name] >= 2 or name.startswith("Timer")) and name not in notified and incident_signature(reason)
     }
+    updated = {}
+    for name, reason in current.items():
+        if name not in notified:
+            continue
+        signature = incident_signature(reason)
+        if not signature or signature == incident_signature(notified[name]):
+            continue
+        # En el grupo, una incidencia abierta solo se actualiza si cambia su gravedad.
+        if group and panel.icon(reason) == panel.icon(notified[name]):
+            continue
+        updated[name] = reason
     recovered = [name for name in notified if name in results and name not in current]
     if not new and not updated and not recovered:
         return
     lines = [f"🔔 {TITLE} — {local_date(time.time())}"]
-    lines.extend(f"🔴 {name}: {reason}" for name, reason in new.items())
-    lines.extend(f"🟠 Actualización: {name}: {reason}" for name, reason in updated.items())
-    lines.extend(f"🟢 Recuperado: {name}" for name in recovered)
-    telegram.send(chat, "\n".join(lines), reply_markup=panel.alert_keyboard())
+    format_reason = panel.group_reason if group else panel.compact
+    lines.extend(f"{panel.icon(reason)} {name} · {format_reason(reason)}" for name, reason in new.items())
+    lines.extend(f"🟠 Actualización · {name}: {format_reason(reason)}" for name, reason in updated.items())
+    lines.extend(f"🟢 Recuperado · {name}" for name in recovered)
+    options = {"reply_markup": panel.alert_keyboard(group)}
+    if group and tracking.get("thread_id") is not None:
+        options["thread_id"] = tracking["thread_id"]
+    telegram.send(chat, "\n".join(lines), **options)
     notified.update(new)
     notified.update(updated)
     for name in recovered:
         notified.pop(name)
-    history = state.setdefault("history", [])
-    at = time.time()
-    history.extend({"kind": "failure", "name": name, "reason": reason, "at": at} for name, reason in new.items())
-    history.extend({"kind": "update", "name": name, "reason": reason, "at": at} for name, reason in updated.items())
-    history.extend({"kind": "recovery", "name": name, "at": at} for name in recovered)
-    del history[:-100]
+    if not group:
+        history = state.setdefault("history", [])
+        at = time.time()
+        history.extend({"kind": "failure", "name": name, "reason": reason, "at": at} for name, reason in new.items())
+        history.extend({"kind": "update", "name": name, "reason": reason, "at": at} for name, reason in updated.items())
+        history.extend({"kind": "recovery", "name": name, "at": at} for name in recovered)
+        del history[:-100]
     atomic_write(STATE, json.dumps(state))
 
 
@@ -408,18 +475,27 @@ class MonitorRuntime:
         self.telegram = telegram
         self.snapshot = panel.Snapshot()
         self.streaks = {}
+        self.group_streaks = {}
+        self.heartbeat = Heartbeat(HEARTBEAT_URL)
         self.next_scan = 0
         self.last_scan = 0
         self.state.setdefault("history", [])
 
     def collect(self):
-        self.snapshot = collect_snapshot(self.config, self.state["success"], self.state["notified"])
+        group = self.state.get("group") or {}
+        awaiting = {**self.state["notified"], **group.get("notified", {})}
+        self.snapshot = collect_snapshot(self.config, self.state["success"], awaiting)
         self.last_scan = time.monotonic()
         atomic_write(STATE, json.dumps(self.state))
         return self.snapshot
 
     def notify(self, chat):
         deliver_changes(self.telegram, chat, self.snapshot.results, self.state, self.streaks)
+
+    def notify_group(self):
+        group = self.state.get("group")
+        if group:
+            deliver_changes(self.telegram, group["chat_id"], self.snapshot.results, self.state, self.group_streaks, group=True)
 
     def scheduled_scan(self):
         snapshot = self.collect()
@@ -428,8 +504,16 @@ class MonitorRuntime:
         for name, reason in snapshot.results.items():
             if reason:
                 LOG.warning("%s: %s", name, reason)
+        self.heartbeat.ping()
         if CHAT.exists():
-            self.notify(CHAT.read_text().strip())
+            try:
+                self.notify(CHAT.read_text().strip())
+            except RuntimeError as error:
+                LOG.warning("No se pudo avisar al chat privado: %s", error)
+        try:
+            self.notify_group()
+        except RuntimeError as error:
+            LOG.warning("No se pudo avisar al grupo: %s", error)
 
     def refresh(self, force=False):
         age = time.monotonic() - self.last_scan
@@ -443,12 +527,66 @@ class MonitorRuntime:
         text, keyboard = panel.render(snapshot, self.state["history"], view, page)
         return self.telegram.show_panel(chat, text, keyboard, message_id)
 
+    def show_group(self, view="home", page=0, message_id=None, force=False):
+        group = self.state["group"]
+        snapshot = self.refresh(force)
+        text, keyboard = panel.render_group(snapshot, view, page)
+        return self.telegram.show_panel(group["chat_id"], text, keyboard, message_id, thread_id=group.get("thread_id"))
+
+    def group_help(self, chat):
+        username = self.telegram.username
+        suffix = f"@{username}" if username else ""
+        lines = [
+            "👥 Alertas en tu grupo de Telegram",
+            "1. Toca Agregar al grupo y elige el destino.",
+            f"2. Si no aparece la confirmación, escribe /activar{suffix} en el grupo.",
+            "Listo. El grupo recibirá las alertas de fallos y recuperaciones.",
+            "",
+            f"Cualquier miembro podrá usar /estado{suffix} y /alertas{suffix}.",
+            f"Para desconectar el grupo, usa /desactivar{suffix} en el grupo o /desactivargrupo aquí.",
+        ]
+        group = self.state.get("group")
+        if group:
+            lines.extend(["", f"Grupo vinculado: {group.get('title', 'sí')}"])
+        keyboard = {"inline_keyboard": [[{"text": "➕ Agregar al grupo", "url": f"https://t.me/{username}?startgroup=activar"}]]} if username else None
+        self.telegram.send(chat, "\n".join(lines), reply_markup=keyboard)
+
+    def bind_group(self, message):
+        chat = message["chat"]
+        chat_id = str(chat["id"])
+        thread_id = message.get("message_thread_id") if chat.get("is_forum") else None
+        existing = self.state.get("group")
+        if existing and not group_matches(message, existing):
+            self.telegram.send(chat_id, "Ya hay otro destino vinculado. Desactívalo primero desde el chat privado del bot.", thread_id=thread_id)
+            return
+        if not existing:
+            self.state["group"] = {"chat_id": chat_id, "thread_id": thread_id, "title": chat.get("title", "Grupo"), "notified": {}}
+            self.group_streaks.clear()
+            atomic_write(STATE, json.dumps(self.state))
+        self.telegram.send(chat_id, "✅ Alertas del servidor activadas. Avisaré cuando un puerto, servicio o timer falle o se recupere.", reply_markup=panel.alert_keyboard(group=True), thread_id=thread_id)
+
+    def unbind_group(self):
+        group = self.state.pop("group", None)
+        self.group_streaks.clear()
+        atomic_write(STATE, json.dumps(self.state))
+        return group
+
 
 COMMAND_VIEWS = {
     "/estado": "home", "/status": "home", "/panel": "home", "/start": "home",
+    "/detalles": "details",
     "/puertos": "ports", "/servicios": "services", "/timers": "timers",
     "/alertas": "alerts", "/historial": "history", "/ayuda": "help", "/help": "help",
 }
+
+
+def command_name(text, username):
+    if not text:
+        return None
+    command, _, target = text.split(maxsplit=1)[0].partition("@")
+    if target and isinstance(username, str) and target.lower() != username.lower():
+        return None
+    return command.lower()
 
 
 def private_chat(message, sender):
@@ -459,24 +597,71 @@ def private_chat(message, sender):
     return None
 
 
+def group_matches(message, group):
+    if not group:
+        return False
+    chat = message.get("chat", {})
+    if chat.get("type") not in ("group", "supergroup") or str(chat.get("id")) != group["chat_id"]:
+        return False
+    return group.get("thread_id") is None or message.get("message_thread_id") == group["thread_id"]
+
+
+def handle_group_message(runtime, message, linked_chat):
+    chat = message.get("chat", {})
+    if chat.get("type") not in ("group", "supergroup"):
+        return
+    group = runtime.state.get("group")
+    if group and str(chat.get("id")) == group["chat_id"] and message.get("migrate_to_chat_id"):
+        group["chat_id"] = str(message["migrate_to_chat_id"])
+        atomic_write(STATE, json.dumps(runtime.state))
+        return
+    sender = message.get("from", {})
+    if not sender.get("id") or sender.get("is_bot"):
+        return
+    text = message.get("text", "").strip()
+    command = command_name(text, runtime.telegram.username)
+    owner = linked_chat and str(sender["id"]) == linked_chat
+    deep_link_activation = command == "/start" and len(text.split()) == 2 and text.split()[1] == "activar"
+    if (command == "/activar" or deep_link_activation) and owner:
+        runtime.bind_group(message)
+        return
+    if not group_matches(message, group):
+        return
+    if command == "/desactivar" and owner:
+        runtime.unbind_group()
+        runtime.telegram.send(group["chat_id"], "✅ Alertas desactivadas en este grupo.", thread_id=group.get("thread_id"))
+        return
+    view = {"/estado": "home", "/alertas": "alerts", "/ayuda": "help"}.get(command)
+    if view:
+        runtime.show_group(view, force=view != "help")
+
+
 def handle_callback(runtime, query, linked_chat):
     telegram = runtime.telegram
     message = query.get("message") or {}
     sender_chat = private_chat(message, query.get("from", {}))
-    if not linked_chat or sender_chat != linked_chat:
+    in_private = linked_chat and sender_chat == linked_chat
+    in_group = group_matches(message, runtime.state.get("group")) and query.get("from", {}).get("id")
+    if not in_private and not in_group:
         telegram.acknowledge(query["id"], "Acceso restringido a este panel.")
         return
-    selection = panel.parse_callback(query.get("data"))
+    selection = panel.parse_callback(query.get("data"), group=bool(in_group))
     if selection is None:
         telegram.acknowledge(query["id"], "Opción no disponible. Usa /estado.")
         return
     action, view, page = selection
     refresh = action == "refresh"
     telegram.acknowledge(query["id"], "Consultando el servidor…" if refresh else None)
-    runtime.show(linked_chat, view, page, message.get("message_id"), force=refresh)
+    if in_group:
+        runtime.show_group(view, page, message.get("message_id"), force=refresh)
+    else:
+        runtime.show(linked_chat, view, page, message.get("message_id"), force=refresh)
 
 
 def handle_message(runtime, message, linked_chat):
+    if message.get("chat", {}).get("type") in ("group", "supergroup"):
+        handle_group_message(runtime, message, linked_chat)
+        return
     chat = private_chat(message, message.get("from", {}))
     if not chat:
         return
@@ -492,8 +677,15 @@ def handle_message(runtime, message, linked_chat):
         return
     if chat != linked_chat or not command:
         return
-    command_name = command.split(maxsplit=1)[0].split("@", 1)[0].lower()
-    view = COMMAND_VIEWS.get(command_name)
+    name = command_name(command, runtime.telegram.username)
+    if name == "/grupo":
+        runtime.group_help(chat)
+        return
+    if name == "/desactivargrupo":
+        group = runtime.unbind_group()
+        runtime.telegram.send(chat, "✅ Grupo desconectado." if group else "No hay un grupo vinculado.")
+        return
+    view = COMMAND_VIEWS.get(name)
     if view:
         runtime.show(chat, view, force=view != "help")
 

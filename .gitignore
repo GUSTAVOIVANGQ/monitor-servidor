@@ -2,6 +2,7 @@ token
 chat_id
 pairing
 state.json
+heartbeat_url
 config.json
 OPERACION_LOCAL.md
 *.tmp
