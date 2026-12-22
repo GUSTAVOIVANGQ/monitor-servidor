@@ -37,27 +37,18 @@ Capturas reales del bot con identificadores operativos ocultos. El historial con
 - Los botones editan el mensaje del panel y permiten navegar por páginas. Los detalles completos permanecen en el chat privado vinculado. Los grupos autorizados pueden consultar el resumen y las alertas activas.
 - Conserva el estado de las incidencias durante los reinicios y arranca automáticamente mediante systemd.
 
-## Arquitectura
+## Arquitectura de software · Diagrama de contenedores C4 (nivel 2)
 
-```mermaid
-flowchart TB
-    TEAM["Equipo autorizado<br/>Chat privado y grupo"]
-    API["Telegram Bot API"]
-    TEAM <-->|Comandos y avisos| API
+![Diagrama de contenedores C4 de HealthCheck, con el monitor Python, su almacenamiento local y los sistemas externos](docs/arquitectura-healthcheck.svg)
 
-    subgraph SERVER["Servidor Linux · red privada"]
-        SERVICE["systemd · servicio de usuario"] --> BOT["HealthCheck<br/>monitor.py + panel.py"]
-        BOT -->|HTTP / TCP| PORTS["Puertos de aplicaciones"]
-        BOT -->|systemctl y journalctl| TIMERS["Timers de systemd"]
-        BOT <-->|Lectura y estado| DATA["Archivos privados<br/>config.json · state.json<br/>token · chat_id"]
-    end
+El diagrama sigue el [modelo C4 de contenedores](https://c4model.com/diagrams/container). El límite de HealthCheck comprende dos contenedores lógicos.
 
-    BOT <-->|HTTPS saliente iniciada por el servidor| API
-```
+- **Monitor HealthCheck (Python 3).** Ejecuta las comprobaciones de puertos y timers, atiende las consultas mediante Telegram y envía el aviso diario de las 09:00 cuando hay incidencias. `monitor.py` y `panel.py` forman parte del mismo proceso.
+- **Configuración y estado local (archivos JSON y texto).** Conserva el inventario, las credenciales, los destinos autorizados y el historial de incidencias.
 
-El servicio de systemd mantiene HealthCheck en ejecución. El monitor comprueba los puertos y timers de la instalación, mantiene el estado local y atiende las consultas del equipo mediante conexiones HTTPS salientes a Telegram. A las 09:00 envía un aviso al destino autorizado si hay incidencias.
+El monitor se ejecuta como servicio de usuario de systemd en un servidor Linux de red privada. Inicia las conexiones HTTPS hacia Telegram, lo que permite al equipo consultar el panel desde cualquier red. Los archivos de configuración, credenciales y estado permanecen en el servidor.
 
-La arquitectura funciona desde una red interna con salida a Internet. Los archivos de configuración, credenciales y estado permanecen en el servidor.
+El diagrama representa la arquitectura principal. La integración opcional con un supervisor externo se explica en la sección de instalación.
 
 ## Stack tecnológico
 
@@ -205,7 +196,8 @@ monitor-servidor/
 ├── docs/
 │   ├── estado.png
 │   ├── ayuda.png
-│   └── historial.png
+│   ├── historial.png
+│   └── arquitectura-healthcheck.svg
 ├── config.example.json
 ├── monitor.py
 ├── panel.py
