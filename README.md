@@ -37,18 +37,9 @@ Capturas reales del bot con identificadores operativos ocultos. El historial con
 - Los botones editan el mensaje del panel y permiten navegar por páginas. Los detalles completos permanecen en el chat privado vinculado. Los grupos autorizados pueden consultar el resumen y las alertas activas.
 - Conserva el estado de las incidencias durante los reinicios y arranca automáticamente mediante systemd.
 
-## Arquitectura de software · Diagrama de contenedores C4 (nivel 2)
+## Arquitectura de software · Vista de despliegue
 
-![Diagrama de contenedores C4 de HealthCheck, con el monitor Python, su almacenamiento local y los sistemas externos](docs/arquitectura-healthcheck.svg)
-
-El diagrama sigue el [modelo C4 de contenedores](https://c4model.com/diagrams/container). El límite de HealthCheck comprende dos contenedores lógicos.
-
-- **Monitor HealthCheck (Python 3).** Ejecuta las comprobaciones de puertos y timers, atiende las consultas mediante Telegram y envía el aviso diario de las 09:00 cuando hay incidencias. `monitor.py` y `panel.py` forman parte del mismo proceso.
-- **Configuración y estado local (archivos JSON y texto).** Conserva el inventario, las credenciales, los destinos autorizados y el historial de incidencias.
-
-El monitor se ejecuta como servicio de usuario de systemd en un servidor Linux de red privada. Inicia las conexiones HTTPS hacia Telegram, lo que permite al equipo consultar el panel desde cualquier red. Los archivos de configuración, credenciales y estado permanecen en el servidor.
-
-El diagrama representa la arquitectura principal. La integración opcional con un supervisor externo se explica en la sección de instalación.
+![Arquitectura de HealthCheck](docs/arquitectura-healthcheck.svg)
 
 ## Stack tecnológico
 
