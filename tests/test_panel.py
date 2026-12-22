@@ -149,7 +149,7 @@ class AlertTests(unittest.TestCase):
         results = {"Puerto 80 (HTTP)": "sin respuesta", "Puerto 81 (HTTP)": None,
                    "Servicio web.service (system)": "failed", "Timer backup.timer (system)": "ejecución fallida",
                    "Timers de salud de Podman (user)": "recuperación pendiente de una comprobación"}
-        text = monitor.daily_report(results, dt.datetime(2026, 12, 22, 7))
+        text = monitor.daily_report(results, dt.datetime(2026, 12, 22, 9))
         self.assertIn("2 puertos o timers", text)
         self.assertIn("Puerto 80", text)
         self.assertIn("Timer backup.timer", text)
@@ -175,18 +175,19 @@ class AlertTests(unittest.TestCase):
         runtime = monitor.MonitorRuntime({"interval_seconds": 60}, state, telegram)
         runtime.snapshot = panel.Snapshot(result)
         with tempfile.TemporaryDirectory() as folder, patch.object(monitor, "STATE", Path(folder) / "state.json"):
-            runtime.notify_daily(dt.datetime(2026, 12, 22, 6, 59))
-            telegram.send.assert_not_called()
             runtime.notify_daily(dt.datetime(2026, 12, 22, 7))
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 8, 59))
+            telegram.send.assert_not_called()
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 9))
             self.assertEqual(telegram.send.call_count, 1)
             self.assertEqual(telegram.send.call_args.args[0], "-123")
             self.assertEqual(telegram.send.call_args.kwargs["thread_id"], 7)
             restarted = monitor.MonitorRuntime({"interval_seconds": 60}, monitor.load_state(), telegram)
             restarted.snapshot = runtime.snapshot
-            restarted.notify_daily(dt.datetime(2026, 12, 22, 7, 1))
+            restarted.notify_daily(dt.datetime(2026, 12, 22, 9, 1))
             restarted.notify_daily(dt.datetime(2026, 12, 22, 13))
             self.assertEqual(telegram.send.call_count, 1)
-            restarted.notify_daily(dt.datetime(2026, 12, 23, 7, 1))
+            restarted.notify_daily(dt.datetime(2026, 12, 23, 9, 1))
             self.assertEqual(telegram.send.call_count, 2)
 
     def test_healthy_day_and_recovery_are_silent(self):
@@ -195,10 +196,10 @@ class AlertTests(unittest.TestCase):
         runtime = monitor.MonitorRuntime({"interval_seconds": 60}, state, telegram)
         runtime.snapshot = panel.Snapshot({"Puerto 80 (HTTP)": None})
         with patch.object(monitor, "atomic_write"):
-            runtime.notify_daily(dt.datetime(2026, 12, 22, 7))
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 9))
             runtime.snapshot = panel.Snapshot({"Puerto 80 (HTTP)": "sin respuesta"})
-            runtime.notify_daily(dt.datetime(2026, 12, 22, 7, 2))
-            runtime.notify_daily(dt.datetime(2026, 12, 22, 8))
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 9, 2))
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 10))
             telegram.send.assert_not_called()
             self.assertEqual(state["last_daily_report"], "2026-12-22")
 
@@ -217,7 +218,7 @@ class AlertTests(unittest.TestCase):
         runtime.snapshot = panel.Snapshot({"Timer backup.timer (system)": "ejecución fallida"})
         with tempfile.TemporaryDirectory() as folder, patch.object(monitor, "CHAT", Path(folder) / "chat_id"), patch.object(monitor, "atomic_write"):
             monitor.CHAT.write_text("123")
-            runtime.notify_daily(dt.datetime(2026, 12, 22, 7))
+            runtime.notify_daily(dt.datetime(2026, 12, 22, 9))
             self.assertEqual(telegram.send.call_args.args[0], "123")
 
     def test_group_activation_confirms_schedule_without_report(self):
@@ -228,7 +229,7 @@ class AlertTests(unittest.TestCase):
             runtime.bind_group({"chat": {"id": -123, "title": "Grupo de pruebas"}})
         telegram.show_panel.assert_not_called()
         telegram.send.assert_called_once()
-        self.assertIn("07:00", telegram.send.call_args.args[1])
+        self.assertIn("09:00", telegram.send.call_args.args[1])
 
 
 class HeartbeatTests(unittest.TestCase):

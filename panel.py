@@ -152,7 +152,7 @@ def render_group(snapshot, view="home", page=0):
         if not part:
             lines.append("🟢 Todo operativo.")
     elif view == "help":
-        lines.extend(["", "/estado — estado de puertos y timers", "/alertas — fallos activos", "Aviso diario a las 07:00 solo cuando hay incidencias."])
+        lines.extend(["", "/estado — estado de puertos y timers", "/alertas — fallos activos", "Aviso diario a las 09:00 solo cuando hay incidencias."])
     else:
         lines.extend([
             "", f"<b>{'⚠️ ' + str(len(incidents)) + ' incidencias' if incidents else '🟢 Operativo' if total else 'Sin datos'}</b> · {total - len(incidents)}/{total} comprobaciones correctas",
@@ -261,6 +261,6 @@ def render(snapshot, history, view="home", page=0):
             "<b>Actualizar</b> · solicita una nueva comprobación al servidor.",
             "",
             "🟢 Correcto · 🟠 Parcial o en recuperación · 🔴 Fallo",
-            "Aviso automático a las 07:00 solo si hay incidencias.",
+            "Aviso automático a las 09:00 solo si hay incidencias.",
         ])
     return "\n".join(lines), keyboard(snapshot, view, page, pages)

@@ -1,6 +1,6 @@
 # HealthCheck · Monitor de puertos y timers por Telegram
 
-Bot para administradores de servidores Linux que necesitan detectar puertos inactivos y tareas programadas con fallos desde cualquier lugar. Envía un resumen diario a las 07:00 únicamente si hay incidencias.
+Bot para administradores de servidores Linux que necesitan detectar puertos inactivos y tareas programadas con fallos desde cualquier lugar. Envía un resumen diario a las 09:00 únicamente si hay incidencias.
 
 **Ejemplo de aviso diario** con datos ilustrativos.
 
@@ -17,7 +17,7 @@ Bot para administradores de servidores Linux que necesitan detectar puertos inac
 - Supervisa puertos HTTP y TCP y sus endpoints de salud.
 - Detecta timers de systemd inactivos, ejecuciones omitidas, fallidas, que no arrancaron y que superan la duración prevista.
 - Descubre los timers de salud de Podman, cuyos nombres cambian al recrear los contenedores.
-- Envía un único resumen diario a las 07:00 (hora local del servidor) cuando hay fallos. Las incidencias persistentes aparecen nuevamente al día siguiente.
+- Envía un único resumen diario a las 09:00 (hora local del servidor) cuando hay fallos. Las incidencias persistentes aparecen nuevamente al día siguiente.
 - Ofrece un panel breve mediante `/estado`. Tiene tres opciones principales: actualizar, consultar alertas y abrir detalles de puertos, timers e historial.
 - Permite enviar avisos automáticos a un grupo de Telegram autorizado por el propietario, con mensajes breves y consulta del estado general.
 - Admite opcionalmente un supervisor externo para detectar la ausencia de señal de todo el servidor.
@@ -103,7 +103,7 @@ En una instalación existente, conserva su directorio de ejecución y adapta la 
 | `/grupo` | Instrucciones para activar alertas en un grupo, desde el chat privado |
 | `/ayuda` | Información sobre los comandos |
 
-El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles** en el chat privado permite revisar los puertos, timers y hasta 100 registros de avisos diarios. Las consultas manuales están disponibles en cualquier momento sin modificar el envío de las 07:00.
+El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles** en el chat privado permite revisar los puertos, timers y hasta 100 registros de avisos diarios. Las consultas manuales están disponibles en cualquier momento sin modificar el envío de las 09:00.
 
 ### Recibir alertas en un grupo de Telegram
 
@@ -111,7 +111,7 @@ El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles*
 2. Toca **Agregar al grupo** y elige el destino. El bot puede conservar su modo de privacidad y requiere permiso para enviar mensajes.
 3. Si Telegram no muestra la confirmación de activación, desde tu misma cuenta escribe `/activar@NombreDeTuBot` en ese grupo o tema.
 
-El bot confirmará la activación. El grupo recibirá un resumen a las 07:00 si existen incidencias. Los miembros del grupo podrán escribir `/estado@NombreDeTuBot` o `/alertas@NombreDeTuBot`. El chat privado recibe los avisos diarios cuando no hay un grupo vinculado y permite realizar consultas detalladas en cualquier momento.
+El bot confirmará la activación. El grupo recibirá un resumen a las 09:00 si existen incidencias. Los miembros del grupo podrán escribir `/estado@NombreDeTuBot` o `/alertas@NombreDeTuBot`. El chat privado recibe los avisos diarios cuando no hay un grupo vinculado y permite realizar consultas detalladas en cualquier momento.
 
 El propietario puede desconectar el grupo con `/desactivar@NombreDeTuBot` desde el propio grupo o `/desactivargrupo` desde el chat privado. Se admite un destino de grupo por instalación.
 
@@ -148,7 +148,7 @@ systemctl --user restart monitor-servidor.service
 ## Decisiones técnicas y limitaciones
 
 - El inventario de puertos y timers esperados es configurable, lo que permite detectar una aplicación que deja de escuchar y evitar alertas sobre puertos TCP efímeros.
-- En la configuración inicial, el intervalo de revisión es de 60 segundos. El primer informe diario se programa a las 07:00, con una ventana de diez minutos para completar la revisión o reintentar una entrega fallida. El estado persistente evita un segundo informe ese día, incluso tras reiniciar el proceso. Si la revisión diaria es correcta, el bot guarda silencio.
+- En la configuración inicial, el intervalo de revisión es de 60 segundos. El primer informe diario se programa a las 09:00, con una ventana de diez minutos para completar la revisión o reintentar una entrega fallida. El estado persistente evita un segundo informe ese día, incluso tras reiniciar el proceso. Si la revisión diaria es correcta, el bot guarda silencio.
 - Los timers se comprueban tanto por su programación como por el resultado real del servicio. Una tarea `oneshot` puede estar inactiva entre ejecuciones. Las recuperaciones y cambios intermedios se reflejan en las consultas manuales.
 - Si una tarea termina con código 2 y sus registros contienen un resumen `CORRIDA | FIN | ... errores=N advertencias=M`, el monitor incorpora los recuentos para distinguir una ejecución parcial de un fallo con errores.
 - El bot utiliza conexiones HTTPS salientes y consulta los mensajes mediante la API de Telegram. Funciona con un servidor accesible únicamente desde una red interna, siempre que tenga salida a Internet.

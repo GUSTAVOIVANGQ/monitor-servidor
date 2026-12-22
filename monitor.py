@@ -29,7 +29,7 @@ CHAT = ROOT / "chat_id"
 HEARTBEAT_URL = ROOT / "heartbeat_url"
 LOG = logging.getLogger("monitor")
 TITLE = "HealthCheck"
-DAILY_ALERT_TIME = dt.time(7, 0)
+DAILY_ALERT_TIME = dt.time(9, 0)
 DAILY_ALERT_WINDOW = dt.timedelta(minutes=10)
 
 
@@ -488,7 +488,7 @@ class MonitorRuntime:
             "👥 Alertas en tu grupo de Telegram",
             "1. Toca Agregar al grupo y elige el destino.",
             f"2. Si no aparece la confirmación, escribe /activar{suffix} en el grupo.",
-            "El grupo recibirá un aviso a las 07:00 si hay puertos o timers con incidencias.",
+            "El grupo recibirá un aviso a las 09:00 si hay puertos o timers con incidencias.",
             "",
             f"Cualquier miembro podrá usar /estado{suffix} y /alertas{suffix}.",
             f"Para desconectar el grupo, usa /desactivar{suffix} en el grupo o /desactivargrupo aquí.",
@@ -510,7 +510,7 @@ class MonitorRuntime:
         if not existing:
             self.state["group"] = {"chat_id": chat_id, "thread_id": thread_id, "title": chat.get("title", "Grupo")}
             atomic_write(STATE, json.dumps(self.state))
-            self.telegram.send(chat_id, "✅ HealthCheck activado. Avisos de puertos y timers a las 07:00 solo si hay incidencias. Consulta /estado o /alertas cuando lo necesites.", reply_markup=panel.alert_keyboard(group=True), thread_id=thread_id)
+            self.telegram.send(chat_id, "✅ HealthCheck activado. Avisos de puertos y timers a las 09:00 solo si hay incidencias. Consulta /estado o /alertas cuando lo necesites.", reply_markup=panel.alert_keyboard(group=True), thread_id=thread_id)
         else:
             self.telegram.send(chat_id, "✅ Las alertas del servidor ya están activadas aquí.", reply_markup=panel.alert_keyboard(group=True), thread_id=thread_id)
 
@@ -619,7 +619,7 @@ def handle_message(runtime, message, linked_chat):
         if hmac.compare_digest(command, f"/vincular {secret}"):
             atomic_write(CHAT, chat)
             PAIRING.unlink()
-            runtime.telegram.send(chat, "✅ HealthCheck vinculado. Recibirás un aviso diario a las 07:00 si hay incidencias.")
+            runtime.telegram.send(chat, "✅ HealthCheck vinculado. Recibirás un aviso diario a las 09:00 si hay incidencias.")
             runtime.show(chat, force=True)
         return
     if chat != linked_chat or not command:
