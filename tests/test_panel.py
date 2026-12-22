@@ -209,6 +209,17 @@ class AlertTests(unittest.TestCase):
         self.assertIn(name, state["notified"])
         self.assertEqual(state["group"]["notified"], {})
 
+    def test_group_activation_sends_one_initial_snapshot(self):
+        state = {"notified": {}, "success": {}, "offset": 0}
+        telegram = Mock()
+        runtime = monitor.MonitorRuntime({"interval_seconds": 60}, state, telegram)
+        snapshot = panel.Snapshot({"Puerto 8080 (HTTP)": "sin respuesta"}, checked_at=1700000000)
+        with patch.object(runtime, "refresh", return_value=snapshot), patch.object(monitor, "atomic_write"):
+            runtime.bind_group({"chat": {"id": -123, "title": "Grupo de pruebas"}})
+        telegram.show_panel.assert_called_once()
+        telegram.send.assert_not_called()
+        self.assertEqual(state["group"]["notified"], snapshot.results)
+
 
 class HeartbeatTests(unittest.TestCase):
     def test_optional_heartbeat_posts_empty_body(self):

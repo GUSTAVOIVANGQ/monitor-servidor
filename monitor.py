@@ -563,7 +563,13 @@ class MonitorRuntime:
             self.state["group"] = {"chat_id": chat_id, "thread_id": thread_id, "title": chat.get("title", "Grupo"), "notified": {}}
             self.group_streaks.clear()
             atomic_write(STATE, json.dumps(self.state))
-        self.telegram.send(chat_id, "✅ Alertas del servidor activadas. Avisaré cuando un puerto, servicio o timer falle o se recupere.", reply_markup=panel.alert_keyboard(group=True), thread_id=thread_id)
+            snapshot = self.refresh(force=True)
+            text, keyboard = panel.render_group(snapshot, "alerts")
+            self.telegram.show_panel(chat_id, "✅ <b>Alertas activadas</b>\nAvisaré de nuevos fallos y recuperaciones.\n\n" + text, keyboard, thread_id=thread_id)
+            self.state["group"]["notified"] = {name: reason for name, reason in snapshot.results.items() if reason and incident_signature(reason)}
+            atomic_write(STATE, json.dumps(self.state))
+        else:
+            self.telegram.send(chat_id, "✅ Las alertas del servidor ya están activadas aquí.", reply_markup=panel.alert_keyboard(group=True), thread_id=thread_id)
 
     def unbind_group(self):
         group = self.state.pop("group", None)
