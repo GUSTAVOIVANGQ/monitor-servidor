@@ -37,6 +37,28 @@ Capturas reales del bot con identificadores operativos ocultos. El historial con
 - Los botones editan el mensaje del panel y permiten navegar por páginas. Los detalles completos permanecen en el chat privado vinculado. Los grupos autorizados pueden consultar el resumen y las alertas activas.
 - Conserva el estado de las incidencias durante los reinicios y arranca automáticamente mediante systemd.
 
+## Arquitectura
+
+```mermaid
+flowchart TB
+    TEAM["Equipo autorizado<br/>Chat privado y grupo"]
+    API["Telegram Bot API"]
+    TEAM <-->|Comandos y avisos| API
+
+    subgraph SERVER["Servidor Linux · red privada"]
+        SERVICE["systemd · servicio de usuario"] --> BOT["HealthCheck<br/>monitor.py + panel.py"]
+        BOT -->|HTTP / TCP| PORTS["Puertos de aplicaciones"]
+        BOT -->|systemctl y journalctl| TIMERS["Timers de systemd"]
+        BOT <-->|Lectura y estado| DATA["Archivos privados<br/>config.json · state.json<br/>token · chat_id"]
+    end
+
+    BOT <-->|HTTPS saliente iniciada por el servidor| API
+```
+
+El servicio de systemd mantiene HealthCheck en ejecución. El monitor comprueba los puertos y timers de la instalación, mantiene el estado local y atiende las consultas del equipo mediante conexiones HTTPS salientes a Telegram. A las 09:00 envía un aviso al destino autorizado si hay incidencias.
+
+La arquitectura funciona desde una red interna con salida a Internet. Los archivos de configuración, credenciales y estado permanecen en el servidor.
+
 ## Stack tecnológico
 
 | Componente | Tecnología |
