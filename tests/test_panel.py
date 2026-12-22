@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -167,6 +168,40 @@ class AlertTests(unittest.TestCase):
             name, reason = monitor.check_timer(spec, {}, now, True, details)
         self.assertIsNone(reason)
         self.assertEqual(details[name]["service_state"], "Última ejecución correcta")
+
+    def test_opt_in_partial_journal_run_is_healthy_only_without_errors(self):
+        now = 1700000000
+        spec = {"scope": "system", "unit": "backup.timer", "max_gap_minutes": 60, "run_limit_minutes": 30, "allow_warnings": True}
+        timer = {"LoadState": "loaded", "ActiveState": "active", "UnitFileState": "enabled", "Unit": "backup.service", "LastTriggerUSec": f"@{now-100}"}
+        service = {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": "2", "ExecMainStartTimestamp": f"@{now-100}", "ExecMainExitTimestamp": f"@{now-90}"}
+        details = {}
+        with patch.object(monitor, "systemd_show", side_effect=[timer, service]), patch.object(monitor, "run_summary", return_value=(0, 1)):
+            name, reason = monitor.check_timer(spec, {}, now, True, details)
+        self.assertIsNone(reason)
+        self.assertIn("1 advertencia", details[name]["service_state"])
+        with patch.object(monitor, "systemd_show", side_effect=[timer, service]), patch.object(monitor, "run_summary", return_value=(1, 1)):
+            self.assertIn("ejecución fallida", monitor.check_timer(spec, {}, now)[1])
+
+    def test_daily_report_must_belong_to_current_completed_invocation(self):
+        now = 1700000000
+        start, end = now - 100, now - 90
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / "report.json"
+            spec = {"scope": "system", "unit": "daily.timer", "max_gap_minutes": 60, "run_limit_minutes": 30, "completion_report": str(report)}
+            timer = {"LoadState": "loaded", "ActiveState": "active", "UnitFileState": "enabled", "Unit": "daily.service", "LastTriggerUSec": f"@{start}"}
+            service = {"ActiveState": "failed", "Result": "exit-code", "ExecMainStatus": "1", "ExecMainStartTimestamp": f"@{start}", "ExecMainExitTimestamp": f"@{end}"}
+            payload = {"fecha_ejecucion": dt.datetime.fromtimestamp(start).isoformat(), "fecha_fin": dt.datetime.fromtimestamp(end).isoformat(), "errores": [], "total_fallidos_controlados": 14, "resumen_email_consolidado": {}, "return_code_organizar_trimestres_2026": 124, "ok": False}
+            report.write_text(json.dumps(payload), encoding="utf-8")
+            details = {}
+            with patch.object(monitor, "systemd_show", side_effect=[timer, service]):
+                name, reason = monitor.check_timer(spec, {}, now, True, details)
+            self.assertIsNone(reason)
+            self.assertIn("14 registros con advertencias", details[name]["service_state"])
+            self.assertIn("timeout", details[name]["service_state"])
+            payload["fecha_ejecucion"] = dt.datetime.fromtimestamp(start - 86400).isoformat()
+            report.write_text(json.dumps(payload), encoding="utf-8")
+            with patch.object(monitor, "systemd_show", side_effect=[timer, service]):
+                self.assertIn("ejecución fallida", monitor.check_timer(spec, {}, now)[1])
 
     def test_daily_notification_is_once_per_day_even_after_restart(self):
         state = {"notified": {}, "success": {}, "offset": 0, "group": {"chat_id": "-123", "thread_id": 7}}

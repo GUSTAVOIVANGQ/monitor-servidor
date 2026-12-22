@@ -164,6 +164,33 @@ def run_summary(scope, unit, started):
         return None
 
 
+def completed_daily_report(path, started, ended):
+    """Reconoce el cierre del proceso diario mediante su propio informe vigente."""
+    if not started or ended < started:
+        return None
+    try:
+        report = json.loads(Path(path).read_text(encoding="utf-8"))
+        report_start = dt.datetime.fromisoformat(report["fecha_ejecucion"]).timestamp()
+        report_end = dt.datetime.fromisoformat(report["fecha_fin"]).timestamp()
+        if abs(report_start - started) > 10 or not started <= report_end <= ended + 5:
+            return None
+        if ended - report_end > 120 or report.get("traceback") or report.get("errores"):
+            return None
+        if "resumen_email_consolidado" not in report or "return_code_organizar_trimestres_2026" not in report:
+            return None
+        warnings = int(report.get("total_fallidos_controlados", 0))
+        details = ["Corrida finalizada"]
+        if warnings:
+            details.append(f"{warnings} registros con advertencias")
+        if report.get("return_code_organizar_trimestres_2026") == 124:
+            details.append("organización de trimestres: timeout")
+        elif report.get("ok") is False:
+            details.append("resultado con observaciones")
+        return " · ".join(details)
+    except (OSError, KeyError, TypeError, ValueError, OverflowError):
+        return None
+
+
 def timer_schedule(spec):
     if "hours" in spec:
         return ", ".join(f"{hour:02d}:00" for hour in spec["hours"])
@@ -217,10 +244,20 @@ def check_timer(spec, successes, now, awaiting_recovery=False, details=None):
         if not last or last < deadline:
             return label, f"ejecución programada omitida; último disparo {local_date(last)}"
         if active == "failed" or result not in ("success", ""):
+            if spec.get("completion_report") and result == "exit-code" and service.get("ExecMainStatus") in ("1", "2"):
+                completed = completed_daily_report(spec["completion_report"], started, ended)
+                if completed:
+                    info["service_state"] = completed
+                    successes[label] = max(successes.get(label, 0), started)
+                    return label, None
             if service.get("ExecMainStatus") == "2":
                 counts = run_summary(scope, timer["Unit"], started)
                 if counts is not None:
                     errors, warnings = counts
+                    if spec.get("allow_warnings") and errors == 0 and warnings and started and ended >= started:
+                        info["service_state"] = f"Corrida finalizada · {warnings} advertencia(s), 0 errores"
+                        successes[label] = max(successes.get(label, 0), started)
+                        return label, None
                     description = "ejecución parcial" if errors == 0 and warnings else "ejecución fallida"
                     return label, f"{description} {local_date(started or last)}: {errors} errores, {warnings} advertencias, código 2"
             return label, f"ejecución fallida {local_date(started or last)}: {result}, código {service.get('ExecMainStatus', '?')}"
