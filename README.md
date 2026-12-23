@@ -37,9 +37,9 @@ Capturas reales del bot con identificadores operativos ocultos. El historial con
 - Los botones editan el mensaje del panel y permiten navegar por páginas. Los detalles completos permanecen en el chat privado vinculado. Los grupos autorizados pueden consultar el resumen y las alertas activas.
 - Conserva el estado de las incidencias durante los reinicios y arranca automáticamente mediante systemd.
 
-## Arquitectura de software · Vista de despliegue
+## Arquitectura de software
 
-![Arquitectura de HealthCheck](docs/arquitectura-healthcheck.svg)
+[![Arquitectura de HealthCheck](docs/arquitectura-healthcheck-original.svg)](docs/arquitectura-healthcheck-original.svg)
 
 ## Stack tecnológico
 
@@ -188,7 +188,7 @@ monitor-servidor/
 │   ├── estado.png
 │   ├── ayuda.png
 │   ├── historial.png
-│   └── arquitectura-healthcheck.svg
+│   └── arquitectura-healthcheck-original.svg
 ├── config.example.json
 ├── monitor.py
 ├── panel.py
