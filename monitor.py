@@ -421,11 +421,12 @@ class Telegram:
         commands = [
             {"command": "estado", "description": "Estado de puertos y timers"},
             {"command": "alertas", "description": "Consultar fallos actuales"},
+            {"command": "grupo", "description": "Información y alertas del grupo"},
             {"command": "ayuda", "description": "Cómo usar el monitor"},
         ]
         self.request("setMyCommands", {"commands": commands})
         self.request("setMyCommands", {"scope": {"type": "all_group_chats"}, "commands": commands})
-        self.request("setMyCommands", {"scope": {"type": "all_private_chats"}, "commands": [*commands[:2], {"command": "grupo", "description": "Cómo activar alertas en un grupo"}, commands[2]]})
+        self.request("setMyCommands", {"scope": {"type": "all_private_chats"}, "commands": commands})
 
 
 def summary(results, checked_at=None):
@@ -515,7 +516,7 @@ class MonitorRuntime:
     def show_group(self, view="home", page=0, message_id=None, force=False):
         group = self.state["group"]
         snapshot = self.refresh(force)
-        text, keyboard = panel.render_group(snapshot, view, page)
+        text, keyboard = panel.render(snapshot, self.state["history"], view, page, group=True)
         return self.telegram.show_panel(group["chat_id"], text, keyboard, message_id, thread_id=group.get("thread_id"))
 
     def group_help(self, chat):
@@ -527,7 +528,7 @@ class MonitorRuntime:
             f"2. Si no aparece la confirmación, escribe /activar{suffix} en el grupo.",
             "El grupo recibirá un aviso a las 09:00 si hay puertos o timers con incidencias.",
             "",
-            f"Cualquier miembro podrá usar /estado{suffix} y /alertas{suffix}.",
+            f"Los miembros podrán usar /estado{suffix}, /alertas{suffix}, /puertos{suffix}, /timers{suffix}, /historial{suffix} y los botones del panel.",
             f"Para desconectar el grupo, usa /desactivar{suffix} en el grupo o /desactivargrupo aquí.",
         ]
         group = self.state.get("group")
@@ -616,7 +617,14 @@ def handle_group_message(runtime, message, linked_chat):
         runtime.unbind_group()
         runtime.telegram.send(group["chat_id"], "✅ Alertas desactivadas en este grupo.", thread_id=group.get("thread_id"))
         return
-    view = {"/estado": "home", "/alertas": "alerts", "/ayuda": "help"}.get(command)
+    if command == "/grupo":
+        runtime.telegram.send(
+            group["chat_id"],
+            "👥 Este grupo está vinculado a HealthCheck. Recibirá un aviso a las 09:00 si hay incidencias. Todos sus miembros pueden consultar el panel, los puertos, timers e historial. El propietario administra la vinculación.",
+            reply_markup=panel.alert_keyboard(group=True), thread_id=group.get("thread_id"),
+        )
+        return
+    view = COMMAND_VIEWS.get(command)
     if view:
         runtime.show_group(view, force=view != "help")
 

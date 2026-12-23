@@ -59,14 +59,18 @@ class PanelTests(unittest.TestCase):
         self.assertIsNone(panel.parse_callback("mon:view:secret:0"))
         self.assertIsNone(panel.parse_callback("mon:view:ports:-1"))
 
-    def test_group_panel_is_compact_and_excludes_private_details(self):
-        text, keyboard = panel.render_group(self.snapshot)
+    def test_group_panel_has_same_navigation_and_excludes_hostname(self):
+        text, keyboard = panel.render(self.snapshot, [], group=True)
         self.assertNotIn("host&lt;interno&gt;", text)
-        self.assertIn("1/3 comprobaciones correctas", text)
+        self.assertIn("1 correctas", text)
         self.assertEqual(len(keyboard["inline_keyboard"]), 2)
-        self.assertEqual(panel.parse_callback("grp:refresh:home:0", group=True), ("refresh", "home", 0))
-        self.assertIsNone(panel.parse_callback("grp:view:timers:0", group=True))
+        self.assertEqual(panel.parse_callback("grp:view:timers:0", group=True), ("view", "timers", 0))
         self.assertIsNone(panel.parse_callback("mon:view:timers:0", group=True))
+        for view in panel.VIEWS:
+            _, private_keyboard = panel.render(self.snapshot, [], view)
+            _, group_keyboard = panel.render(self.snapshot, [], view, group=True)
+            expected = [[{**button, "callback_data": button["callback_data"].replace("mon:", "grp:")} for button in row] for row in private_keyboard["inline_keyboard"]]
+            self.assertEqual(group_keyboard["inline_keyboard"], expected)
 
 
 class AccessTests(unittest.TestCase):
@@ -134,7 +138,7 @@ class AccessTests(unittest.TestCase):
         monitor.handle_message(self.runtime, message, "123")
         self.runtime.show_group.assert_not_called()
 
-    def test_group_callback_cannot_request_private_details(self):
+    def test_group_callback_allows_details_with_group_prefix(self):
         self.runtime.state["group"] = {"chat_id": "-123", "thread_id": None}
         self.query["message"]["chat"] = {"type": "supergroup", "id": -123}
         self.query["data"] = "mon:view:timers:0"
@@ -143,6 +147,29 @@ class AccessTests(unittest.TestCase):
         self.query["data"] = "grp:refresh:alerts:0"
         monitor.handle_callback(self.runtime, self.query, "123")
         self.runtime.show_group.assert_called_once_with("alerts", 0, 45, force=True)
+        self.runtime.reset_mock()
+        self.query["data"] = "grp:view:timers:0"
+        monitor.handle_callback(self.runtime, self.query, "123")
+        self.runtime.show_group.assert_called_once_with("timers", 0, 45, force=False)
+        self.runtime.reset_mock()
+        self.query["message"]["chat"]["id"] = -456
+        monitor.handle_callback(self.runtime, self.query, "123")
+        self.runtime.show_group.assert_not_called()
+
+    def test_linked_group_can_query_all_views_and_group_info(self):
+        self.runtime.state["group"] = {"chat_id": "-123", "thread_id": 7}
+        message = {"chat": {"type": "supergroup", "id": -123}, "from": {"id": 999}, "message_thread_id": 7}
+        for command, view in monitor.COMMAND_VIEWS.items():
+            message["text"] = f"{command}@demo_bot"
+            monitor.handle_message(self.runtime, message, "123")
+            self.runtime.show_group.assert_called_once_with(view, force=view != "help")
+            self.runtime.reset_mock()
+        message["text"] = "/grupo@demo_bot"
+        monitor.handle_message(self.runtime, message, "123")
+        self.runtime.telegram.send.assert_called_once()
+        self.assertEqual(self.runtime.telegram.send.call_args.args[0], "-123")
+        self.assertEqual(self.runtime.telegram.send.call_args.kwargs["thread_id"], 7)
+        self.runtime.unbind_group.assert_not_called()
 
 
 class AlertTests(unittest.TestCase):
@@ -295,6 +322,16 @@ class HeartbeatTests(unittest.TestCase):
 
 
 class TelegramTests(unittest.TestCase):
+    def test_private_and_group_command_menus_match(self):
+        telegram = monitor.Telegram("dummy")
+        with patch.object(telegram, "request", return_value={"username": "demo_bot"}) as request:
+            telegram.register_commands()
+        menus = [call.args[1]["commands"] for call in request.call_args_list if call.args[0] == "setMyCommands"]
+        self.assertEqual(len(menus), 3)
+        self.assertEqual(menus[0], menus[1])
+        self.assertEqual(menus[1], menus[2])
+        self.assertEqual([item["command"] for item in menus[0]], ["estado", "alertas", "grupo", "ayuda"])
+
     def test_edit_uses_same_message_and_tolerates_unchanged_text(self):
         telegram = monitor.Telegram("dummy")
         with patch.object(telegram, "request") as request:

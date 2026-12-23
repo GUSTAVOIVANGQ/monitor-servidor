@@ -31,10 +31,10 @@ Capturas reales del bot con identificadores operativos ocultos. El historial con
 - Descubre los timers de salud de Podman, cuyos nombres cambian al recrear los contenedores.
 - Envía un único resumen diario a las 09:00 (hora local del servidor) cuando hay fallos. Las incidencias persistentes aparecen nuevamente al día siguiente. Cuando todo está correcto, permanece en silencio.
 - Ofrece un panel breve mediante `/estado`. Tiene tres opciones principales: actualizar, consultar alertas y abrir detalles de puertos, timers e historial.
-- Permite enviar avisos automáticos a un grupo privado de Telegram autorizado por el propietario, con mensajes breves y consulta del estado general.
+- Permite enviar avisos automáticos a un grupo privado de Telegram autorizado por el propietario, con el mismo panel de consulta del chat privado.
 - Admite opcionalmente un supervisor externo para detectar la ausencia de señal de todo el servidor.
 - Muestra tiempos de respuesta y estados HTTP, el último y próximo disparo de los timers cuando están disponibles y la hora de la última revisión.
-- Los botones editan el mensaje del panel y permiten navegar por páginas. Los detalles completos permanecen en el chat privado vinculado. Los grupos autorizados pueden consultar el resumen y las alertas activas.
+- Los botones editan el mensaje del panel y permiten navegar por páginas. Tanto el chat privado como el grupo autorizado pueden consultar el estado, las alertas, los puertos, los timers y el historial.
 - Conserva el estado de las incidencias durante los reinicios y arranca automáticamente mediante systemd.
 
 ## Arquitectura de software
@@ -116,12 +116,12 @@ En una instalación existente, conserva su directorio de ejecución y adapta la 
 | --- | --- |
 | `/estado` | Resumen de disponibilidad |
 | `/alertas` | Incidencias activas |
-| `/puertos` y `/timers` | Detalle de las comprobaciones, desde el chat privado |
-| `/historial` | Historial de los avisos, desde el chat privado |
-| `/grupo` | Instrucciones para activar alertas en un grupo, desde el chat privado |
+| `/puertos` y `/timers` | Detalle de las comprobaciones |
+| `/historial` | Historial de los avisos |
+| `/grupo` | Información sobre las alertas del grupo y su vinculación |
 | `/ayuda` | Información sobre los comandos |
 
-El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles** en el chat privado permite revisar los puertos, timers y hasta 100 registros de avisos diarios. Las consultas manuales están disponibles en cualquier momento sin modificar el envío de las 09:00.
+El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles** permite revisar los puertos, timers y hasta 100 registros de avisos diarios desde ambos chats autorizados. Las consultas manuales están disponibles en cualquier momento sin modificar el envío de las 09:00.
 
 ### Recibir alertas en un grupo de Telegram
 
@@ -129,13 +129,13 @@ El botón **Actualizar** solicita una comprobación nueva. El botón **Detalles*
 2. Toca **Agregar al grupo** y elige el destino. El bot puede conservar su modo de privacidad y requiere permiso para enviar mensajes.
 3. Si Telegram no muestra la confirmación de activación, desde tu misma cuenta escribe `/activar@NombreDeTuBot` en ese grupo o tema.
 
-El bot confirmará la activación. El grupo recibirá un resumen a las 09:00 si existen incidencias. Los miembros del grupo podrán escribir `/estado@NombreDeTuBot` o `/alertas@NombreDeTuBot`. El chat privado recibe los avisos diarios cuando no hay un grupo vinculado y permite realizar consultas detalladas en cualquier momento.
+El bot confirmará la activación. El grupo recibirá un resumen a las 09:00 si existen incidencias. Los miembros del grupo disponen de los mismos comandos de consulta y botones del panel que el chat privado. Si hay varios bots en el grupo, añade `@NombreDeTuBot` al comando. El chat privado recibe los avisos diarios cuando no hay un grupo vinculado.
 
 El propietario puede desconectar el grupo con `/desactivar@NombreDeTuBot` desde el propio grupo o `/desactivargrupo` desde el chat privado. Se admite un destino de grupo por instalación.
 
 ### Acceso y privacidad
 
-El propietario vincula su chat privado mediante un código de un solo uso y autoriza el grupo de trabajo. Los integrantes del grupo pueden consultar el estado y las incidencias. El código verifica la identidad y el chat antes de atender comandos o botones. Las consultas son de lectura y el bot utiliza conexiones salientes hacia Telegram, por lo que puede funcionar con un servidor en una red interna.
+El propietario vincula su chat privado mediante un código de un solo uso y autoriza el grupo de trabajo. Los integrantes del grupo pueden consultar el estado, las incidencias, los detalles y el historial. El código verifica la identidad y el chat antes de atender comandos o botones. La gestión de la vinculación está reservada al propietario. Las consultas son de lectura y el bot utiliza conexiones salientes hacia Telegram, por lo que puede funcionar con un servidor en una red interna.
 
 ### Opcional · Aviso de apagado completo o pérdida de Internet
 

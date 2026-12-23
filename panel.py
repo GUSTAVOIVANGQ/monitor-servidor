@@ -69,33 +69,32 @@ def parse_callback(data, group=False):
         return None
     prefix = "grp" if group else "mon"
     match = re.fullmatch(rf"{prefix}:(view|refresh):([a-z]+):(\d{{1,4}})", data)
-    allowed = ("home", "alerts", "help") if group else VIEWS
-    if not match or match[2] not in allowed:
+    if not match or match[2] not in VIEWS:
         return None
     return match[1], match[2], int(match[3])
 
 
-def keyboard(snapshot, view, page=0, pages=1):
+def keyboard(snapshot, view, page=0, pages=1, group=False):
     categories = groups(snapshot.results)
     incidents = len(active_failures(snapshot.results))
-    rows = [[button("🔄 Actualizar", "refresh", view, page)]]
+    rows = [[button("🔄 Actualizar", "refresh", view, page, group=group)]]
     if pages > 1:
         navigation = []
         if page > 0:
-            navigation.append(button("◀ Anterior", "view", view, page - 1))
+            navigation.append(button("◀ Anterior", "view", view, page - 1, group=group))
         if page + 1 < pages:
-            navigation.append(button("Siguiente ▶", "view", view, page + 1))
+            navigation.append(button("Siguiente ▶", "view", view, page + 1, group=group))
         rows.append(navigation)
     if view == "home":
-        rows.append([button(f"🔔 Alertas ({incidents})", "view", "alerts"), button("📋 Detalles", "view", "details")])
+        rows.append([button(f"🔔 Alertas ({incidents})", "view", "alerts", group=group), button("📋 Detalles", "view", "details", group=group)])
     elif view == "details":
         rows.extend([
-            [button(f"🔌 Puertos ({len(categories['ports'])})", "view", "ports"), button(f"⏱️ Timers ({len(categories['timers'])})", "view", "timers")],
-            [button("🕘 Historial", "view", "history")],
-            [button("🏠 Inicio", "view", "home"), button("❔ Ayuda", "view", "help")],
+            [button(f"🔌 Puertos ({len(categories['ports'])})", "view", "ports", group=group), button(f"⏱️ Timers ({len(categories['timers'])})", "view", "timers", group=group)],
+            [button("🕘 Historial", "view", "history", group=group)],
+            [button("🏠 Inicio", "view", "home", group=group), button("❔ Ayuda", "view", "help", group=group)],
         ])
     else:
-        rows.append([button("🏠 Inicio", "view", "home"), button("📋 Detalles", "view", "details")])
+        rows.append([button("🏠 Inicio", "view", "home", group=group), button("📋 Detalles", "view", "details", group=group)])
     return {"inline_keyboard": rows}
 
 
@@ -120,51 +119,6 @@ def group_reason(reason):
     """Resumen breve sin rutas, trazas ni fechas repetidas."""
     reason = re.sub(r"\b\d{2}/\d{2} \d{2}:\d{2}:\d{2}\b", "", reason or "")
     return compact(reason, 100)
-
-
-def group_keyboard(view, page=0, pages=1):
-    rows = [[button("🔄 Actualizar", "refresh", view, page, group=True)]]
-    if pages > 1:
-        navigation = []
-        if page:
-            navigation.append(button("◀ Anterior", "view", view, page - 1, group=True))
-        if page + 1 < pages:
-            navigation.append(button("Siguiente ▶", "view", view, page + 1, group=True))
-        rows.append(navigation)
-    target = "alerts" if view != "alerts" else "home"
-    rows.append([button("🔔 Ver alertas" if target == "alerts" else "🏠 Ver estado", "view", target, group=True)])
-    return {"inline_keyboard": rows}
-
-
-def render_group(snapshot, view="home", page=0):
-    categories = groups(snapshot.results)
-    incidents = active_failures(snapshot.results)
-    total = sum(len(items) for items in categories.values())
-    lines = ["<b>🖥 HealthCheck</b>", f"🕒 {clock(snapshot.checked_at)}"]
-    pages = 1
-    if view == "alerts":
-        part, page, pages = page_items(incidents, page)
-        lines.extend(["", f"<b>Alertas activas ({len(incidents)})</b>"])
-        if pages > 1:
-            lines.append(f"Página {page + 1} de {pages}")
-        for name, reason in part:
-            lines.append(f"{icon(reason)} {escape(compact(name, 80))} · {escape(group_reason(reason))}")
-        if not part:
-            lines.append("🟢 Todo operativo.")
-    elif view == "help":
-        lines.extend(["", "/estado — estado de puertos y timers", "/alertas — fallos activos", "Aviso diario a las 09:00 solo cuando hay incidencias."])
-    else:
-        lines.extend([
-            "", f"<b>{'⚠️ ' + str(len(incidents)) + ' incidencias' if incidents else '🟢 Operativo' if total else 'Sin datos'}</b> · {total - len(incidents)}/{total} comprobaciones correctas",
-            count_line("Puertos", categories["ports"]), count_line("Timers", categories["timers"]),
-        ])
-        if incidents:
-            lines.append("")
-            for name, reason in incidents[:3]:
-                lines.append(f"{icon(reason)} {escape(compact(name, 70))} · {escape(group_reason(reason))}")
-            if len(incidents) > 3:
-                lines.append(f"+ {len(incidents) - 3} más en Ver alertas")
-    return "\n".join(lines), group_keyboard(view, page, pages)
 
 
 def item_lines(name, reason, detail):
@@ -194,14 +148,14 @@ def item_lines(name, reason, detail):
     return lines
 
 
-def render(snapshot, history, view="home", page=0):
+def render(snapshot, history, view="home", page=0, group=False):
     if view not in VIEWS:
         view = "home"
     results = snapshot.results
     categories = groups(results)
     incidents = active_failures(results)
     lines = ["🖥 <b>HealthCheck</b>"]
-    if snapshot.host:
+    if snapshot.host and not group:
         lines.append(f"<code>{escape(compact(snapshot.host, 80))}</code>")
     lines.append(f"🕒 {clock(snapshot.checked_at, include_year=True)} · hora del servidor")
     lines.append("")
@@ -257,10 +211,10 @@ def render(snapshot, history, view="home", page=0):
             "<b>/estado</b> o <b>/panel</b> · abre el resumen.",
             "<b>/puertos</b> y <b>/timers</b> · abre cada categoría.",
             "<b>/alertas</b> y <b>/historial</b> · revisa incidencias y avisos.",
-            "<b>/grupo</b> · instrucciones para recibir alertas en un grupo.",
+            "<b>/grupo</b> · información de las alertas de este grupo." if group else "<b>/grupo</b> · instrucciones para recibir alertas en un grupo.",
             "<b>Actualizar</b> · solicita una nueva comprobación al servidor.",
             "",
             "🟢 Correcto · 🟠 Parcial o en recuperación · 🔴 Fallo",
             "Aviso automático a las 09:00 solo si hay incidencias.",
         ])
-    return "\n".join(lines), keyboard(snapshot, view, page, pages)
+    return "\n".join(lines), keyboard(snapshot, view, page, pages, group=group)
